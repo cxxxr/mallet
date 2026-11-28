@@ -48,7 +48,8 @@
       :pathname "tokens"
       :components
       ((:file "bare-float-literal")
-       (:file "double-colon-access")))
+       (:file "double-colon-access")
+       (:file "prefer-local-nickname")))
      (:module "forms"
       :pathname "forms"
       :components
@@ -179,6 +180,7 @@
      (:file "no-ignore-errors-test")
      (:file "no-package-use-test")
      (:file "double-colon-access-test")
+     (:file "prefer-local-nickname-test")
      (:file "test-framework-detection-test")
      (:file "error-without-custom-condition-test")
      (:file "docstring-utilities-test")

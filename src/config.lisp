@@ -698,6 +698,7 @@ Style preferences are disabled to keep output clean."
             ;; Cleanliness - disabled
             :unused-loop-variables
             ;; Style - disabled by default
+            :prefer-local-nickname
             :one-package-per-file)))
     (make-config
      :rules (mapcar #'rules:make-rule enabled-rules)
@@ -765,6 +766,7 @@ Useful for exploration and discovering what rules exist."
             :unused-loop-variables
             ;; Style
             :one-package-per-file
+            :prefer-local-nickname
             :missing-else
             :progn-in-conditional
             :redundant-progn

@@ -4,6 +4,8 @@
  (:enable :cyclomatic-complexity)
  (:enable :consecutive-blank-lines :max 2)
  (:disable :line-length)
+ ;; Mallet's own packages are qualified by their full names (mallet/rules:make-rule).
+ (:disable :prefer-local-nickname)
  (:disable :function-length)
  (:disable :missing-otherwise)
  (:disable :special-variable-naming)

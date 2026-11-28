@@ -77,6 +77,7 @@ The **Default** column below reflects `:default` preset membership. Rules marked
 | [`:missing-variable-docstring`](#missing-variable-docstring) | Variable definitions missing docstrings | info | off | |
 | [`:missing-struct-docstring`](#missing-struct-docstring) | Struct definitions missing docstrings | info | off | |
 | [`:redundant-progn`](#redundant-progn) | `progn` with a single body form is redundant | warning | strict | |
+| [`:prefer-local-nickname`](#prefer-local-nickname) | Qualifying symbols with a long package name instead of a local nickname | warning | off | `:packages` |
 
 ### [Format](#format) — Whitespace and file formatting
 
@@ -613,6 +614,38 @@ Each `.lisp` file should start with `defpackage` or `uiop:define-package`, defin
 ```
 
 **Severity**: info | **Default**: disabled (available via `--all` or `--enable one-package-per-file`)
+
+### `:prefer-local-nickname`
+
+Refer to a package with a long name through a local nickname. In a file that defines a package (`defpackage` or `uiop:define-package`), a symbol qualified with a hierarchical package name such as `my-app/utils/string:starts-with` is flagged: give the package a local nickname in the `defpackage` and qualify with that. Files without a package definition (scripts run in `cl-user`) are not checked, since they have no `defpackage` to put the nickname in.
+
+```lisp
+;; Bad
+(defpackage #:my-app/main
+  (:use #:cl))
+(in-package #:my-app/main)
+
+(defun greeting-p (line)
+  (my-app/utils/string:starts-with "Hello" line))
+
+;; Good: a local nickname for the long name
+(defpackage #:my-app/main
+  (:use #:cl)
+  (:local-nicknames (#:string #:my-app/utils/string)))
+(in-package #:my-app/main)
+
+(defun greeting-p (line)
+  (string:starts-with "Hello" line))
+```
+
+**Options**:
+- `:packages` — the package names to report, as prefixes compared without case: a string or a list of strings. Without it, every package whose name contains `/` is reported.
+
+```lisp
+(:enable :prefer-local-nickname :packages ("my-app/"))
+```
+
+**Severity**: warning | **Default**: disabled
 
 ### `:missing-else`
 
