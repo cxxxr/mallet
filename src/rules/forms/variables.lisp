@@ -523,15 +523,13 @@ Examples:
              (utils:keyword-string-p pattern))       ; Keyword arguments
          nil  ; Skip lambda-list keywords and keyword arguments
          (list pattern)))
-    ;; Dotted pair - extract both parts
-    ((and (consp pattern) (stringp (cdr pattern)))
+    ;; List, proper or dotted - extract from each element and from a dotted
+    ;; tail.  This handles destructuring patterns like (a b c), (a &key b c)
+    ;; and (a b . rest).  Non-string elements (numbers, other forms) are
+    ;; automatically skipped.
+    ((consp pattern)
      (append (extract-from-pattern (car pattern))
              (extract-from-pattern (cdr pattern))))
-    ;; Proper list - iterate through elements, filtering out non-variables
-    ;; This handles destructuring patterns like (a b c), (a &key b c), etc.
-    ;; Non-string elements (numbers, other forms) are automatically skipped
-    ((and (consp pattern) (a:proper-list-p pattern))
-     (mapcan #'extract-from-pattern pattern))
     ;; Anything else (NIL, numbers, keywords, etc.)
     (t nil)))
 
@@ -1154,6 +1152,43 @@ references without worrying about shadow detection during traversal."
       (find-shadows-in-expr form target-name))
     (nreverse *shadows*)))
 
+(defun tree-mentions-name-p (tree target-name)
+  "Return T if a symbol named TARGET-NAME occurs anywhere in TREE, including
+inside quoted and backquoted parts.  Handles dotted and circular lists."
+  (let ((visited (make-hash-table :test 'eq)))
+    (labels ((walk (x)
+               (cond
+                 ((stringp x)
+                  (string-equal (base:symbol-name-from-string x) target-name))
+                 ((consp x)
+                  (unless (gethash x visited)
+                    (setf (gethash x visited) t)
+                    (or (walk (car x)) (walk (cdr x)))))
+                 (t nil))))
+      (walk tree))))
+
+(defun local-macro-definitions-mention-p (definitions target-name symbol-macros-p)
+  "Return T if TARGET-NAME occurs in the expansion part of DEFINITIONS, the
+definition list of a MACROLET ((name lambda-list . body)...) or, when
+SYMBOL-MACROS-P, of a SYMBOL-MACROLET ((name expansion)...).  The macro names
+and lambda lists are skipped, and so is a MACROLET definition with a
+parameter named TARGET-NAME: that parameter is not the outer variable."
+  (if (a:proper-list-p definitions)
+      (some (lambda (definition)
+              (and (consp definition)
+                   (if symbol-macros-p
+                       (tree-mentions-name-p (cdr definition) target-name)
+                       (and (consp (cdr definition))
+                            ;; A macro parameter of the same name shadows the
+                            ;; variable inside this definition
+                            (notany (lambda (param)
+                                      (string-equal (base:symbol-name-from-string param)
+                                                    target-name))
+                                    (extract-from-pattern (second definition)))
+                            (tree-mentions-name-p (cddr definition) target-name)))))
+            definitions)
+      (tree-mentions-name-p definitions target-name)))
+
 (defun find-references-with-shadows (var-name body shadows)
   "Find if VAR-NAME is referenced in BODY, respecting pre-computed SHADOWS.
 This is Phase 2 of the two-phase reference finding approach. It searches for
@@ -1235,6 +1270,15 @@ IN-FUNCTION-POSITION is true if we're looking at the first element of a form (fu
                            (eq *parsing-context* :unknown))  ; In unknown context, check CAR too
                        (string-equal (base:symbol-name-from-string expr) target-name)))
 
+                 ;; Dotted list, e.g. a LOOP destructuring pattern (x y . rest):
+                 ;; not a form, so search each element and the tail conservatively.
+                 ((and (consp expr) (not (a:proper-list-p expr)))
+                  (let ((*parsing-context* :unknown))
+                    (loop for tail = expr then (cdr tail)
+                          while (consp tail)
+                            thereis (search-expr (car tail) nil)
+                          finally (return (search-expr tail nil)))))
+
                  ;; Check if this form is a shadow FIRST (before checking strings)
                  ;; This prevents finding variable names in binding positions
                  ((consp expr)
@@ -1250,6 +1294,19 @@ IN-FUNCTION-POSITION is true if we're looking at the first element of a form (fu
                            (some #'search-expr (shadow-info-searchable shadow))))
                         ;; Not a shadow - search recursively
                         (cond
+                          ;; MACROLET/SYMBOL-MACROLET - a local macro's expansion
+                          ;; (often a backquoted template) becomes code where the
+                          ;; macro is used, so any occurrence of the name in the
+                          ;; definitions, quoted or not, counts as a reference.
+                          ((and (or (base:symbol-matches-p (first expr) "MACROLET")
+                                    (base:symbol-matches-p (first expr) "SYMBOL-MACROLET"))
+                                (consp (rest expr)))
+                           (or (local-macro-definitions-mention-p
+                                (second expr) target-name
+                                (base:symbol-matches-p (first expr) "SYMBOL-MACROLET"))
+                               (let ((*parsing-context* :known-body))
+                                 (some (lambda (form) (search-expr form nil))
+                                       (cddr expr)))))
                           ;; QUOTE - pure data, skip
                           ((or (eq (first expr) 'cl:quote)
                                (eq (first expr) 'quote)
@@ -1966,24 +2023,110 @@ Returns NIL when no init form exists."
                             (find-references prev-var (list init-form)))
                           vars)))))
 
-(defun needless-let*-bindings-p (bindings)
+(defun let*-binding-variable-name (binding)
+  "Return the symbol name of the variable bound by LET* BINDING."
+  (base:symbol-name-from-string (if (consp binding) (first binding) binding)))
+
+(defun special-binding-p (binding special-names)
+  "Return T if LET* BINDING binds a special (dynamic) variable: one named by
+the *earmuffs* convention or listed in SPECIAL-NAMES (symbol names declared
+special by DEFVAR/DEFPARAMETER/DECLAIM in the file or by a local declaration)."
+  (let ((name (let*-binding-variable-name binding)))
+    (or (special-variable-p name)
+        (member name special-names :test #'string-equal))))
+
+(defun may-read-dynamic-state-p (init-form)
+  "Return T if evaluating INIT-FORM may call a function, which may read the
+dynamic value of a special variable bound earlier, without naming it."
+  (and (consp init-form)
+       (let ((head (first init-form)))
+         (not (or (member head '(quote function))
+                  (base:symbol-matches-p head "QUOTE")
+                  (base:symbol-matches-p head "FUNCTION"))))))
+
+(defun needless-let*-bindings-p (bindings &optional special-names)
   "Return T when LET* BINDINGS are independent (no sequential dependencies).
-Returns NIL for empty bindings, unknown binding shapes, or when dependencies exist."
+Returns NIL for empty bindings, unknown binding shapes, or when dependencies exist.
+
+A binding of a special variable (see SPECIAL-BINDING-P; SPECIAL-NAMES lists
+the names declared special) is a dependency of every later init form that may
+call a function: the callee may read the dynamic binding, which LET would not
+have established yet."
   (when (and (listp bindings)
              (a:proper-list-p bindings))
     (let ((seen '())
-          (count 0))
+          (count 0)
+          (special-seen nil))
       (dolist (binding bindings)
         (incf count)
         (unless (let*-analyzable-binding-p binding)
           (return-from needless-let*-bindings-p nil))
-        (when (let*-binding-depends-on-bindings-p binding seen)
+        (when (or (let*-binding-depends-on-bindings-p binding seen)
+                  (and special-seen
+                       (may-read-dynamic-state-p (let*-binding-init-form binding))))
           (return-from needless-let*-bindings-p nil))
+        (when (special-binding-p binding special-names)
+          (setf special-seen t))
         (push binding seen))
       (when (> count 0) t))))
 
+(defun locally-declared-special-names (body)
+  "Return the names declared special by DECLARE forms at the start of BODY."
+  (loop for form in body
+        while (and (consp form) (base:symbol-matches-p (first form) "DECLARE"))
+        when (a:proper-list-p form)
+          append (loop for spec in (rest form)
+                       when (and (consp spec)
+                                 (a:proper-list-p spec)
+                                 (base:symbol-matches-p (first spec) "SPECIAL"))
+                         append (loop for var in (rest spec)
+                                      when (stringp var)
+                                        collect (base:symbol-name-from-string var)))))
+
+(defun collect-special-names (forms)
+  "Return the names of the variables proclaimed special by the toplevel FORMS:
+DEFVAR, DEFPARAMETER and (DECLAIM (SPECIAL ...)), also inside PROGN,
+EVAL-WHEN and LOCALLY."
+  (let ((names '()))
+    (labels ((walk (expr)
+               (when (and (consp expr) (a:proper-list-p expr))
+                 (let ((head (first expr)))
+                   (cond
+                     ((or (base:symbol-matches-p head "DEFVAR")
+                          (base:symbol-matches-p head "DEFPARAMETER"))
+                      (when (stringp (second expr))
+                        (push (base:symbol-name-from-string (second expr)) names)))
+                     ((base:symbol-matches-p head "DECLAIM")
+                      (dolist (spec (rest expr))
+                        (when (and (consp spec)
+                                   (a:proper-list-p spec)
+                                   (base:symbol-matches-p (first spec) "SPECIAL"))
+                          (dolist (var (rest spec))
+                            (when (stringp var)
+                              (push (base:symbol-name-from-string var) names))))))
+                     ((or (base:symbol-matches-p head "PROGN")
+                          (base:symbol-matches-p head "LOCALLY"))
+                      (mapc #'walk (rest expr)))
+                     ((base:symbol-matches-p head "EVAL-WHEN")
+                      (mapc #'walk (cddr expr))))))))
+      (mapc #'walk forms))
+    names))
+
+(defun file-special-names (file)
+  "Return the names of the variables proclaimed special in FILE, or NIL
+when FILE cannot be read or parsed."
+  (handler-case
+      (when (probe-file file)
+        (collect-special-names
+         (mapcar #'parser:form-expr
+                 (nth-value 0 (parser:parse-forms (uiop:read-file-string file) file)))))
+    (error () nil)))
+
 (defclass needless-let*-rule (base:rule)
-  ()
+  ((special-names-cache
+    :initform nil
+    :accessor needless-let*-rule-special-names-cache
+    :documentation "(FILE WRITE-DATE . SPECIAL-NAMES) for the file last checked."))
   (:default-initargs
    :name :needless-let*
    :description "Use 'let' instead of 'let*' when bindings don't depend on each other"
@@ -1992,18 +2135,36 @@ Returns NIL for empty bindings, unknown binding shapes, or when dependencies exi
    :type :form)
   (:documentation "Rule to detect LET* forms whose bindings are independent."))
 
+(defvar *special-names* nil
+  "Names of the variables proclaimed special in the file being checked.")
+
+(defun rule-file-special-names (rule file)
+  "Return the special variable names of FILE, cached in RULE per file."
+  (let ((cache (needless-let*-rule-special-names-cache rule))
+        (write-date (handler-case (file-write-date file)
+                      (error () nil))))
+    (if (and cache
+             (equal (first cache) file)
+             (eql (second cache) write-date))
+        (cddr cache)
+        (let ((names (file-special-names file)))
+          (setf (needless-let*-rule-special-names-cache rule)
+                (list* file write-date names))
+          names))))
+
 (defmethod base:check-form ((rule needless-let*-rule) form file)
   "Check for LET* forms that can be rewritten as LET."
   (check-type form parser:form)
   (check-type file pathname)
 
-  (base:check-form-recursive rule
-                             (parser:form-expr form)
-                             file
-                             (parser:form-line form)
-                             (parser:form-column form)
-                             nil
-                             (parser:form-position-map form)))
+  (let ((*special-names* (rule-file-special-names rule file)))
+    (base:check-form-recursive rule
+                               (parser:form-expr form)
+                               file
+                               (parser:form-line form)
+                               (parser:form-column form)
+                               nil
+                               (parser:form-position-map form))))
 
 (defmethod base:check-form-recursive ((rule needless-let*-rule) expr file line column
                                       &optional function-name position-map)
@@ -2021,7 +2182,12 @@ Returns NIL for empty bindings, unknown binding shapes, or when dependencies exi
                      (when (and (not (base:keyword-symbol-string-p head))
                                 (base:symbol-matches-p head "LET*"))
                        (let ((bindings (first rest-args)))
-                         (when (and (needless-let*-bindings-p bindings)
+                         (when (and (needless-let*-bindings-p
+                                     bindings
+                                     (append (when (a:proper-list-p (rest rest-args))
+                                               (locally-declared-special-names
+                                                (rest rest-args)))
+                                             *special-names*))
                                     (base:should-create-violation-p rule))
                            (push (make-instance 'violation:violation
                                                 :rule :needless-let*

@@ -152,31 +152,98 @@ Returns the line content as a string, or NIL if line doesn't exist."
    :type :text)
   (:documentation "Rule to check for tab characters."))
 
+(defun code-tab-positions (text)
+  "Return a list of (LINE . COLUMN) for the first tab character on each line of
+TEXT that is not part of literal data.  LINE is 1-based, COLUMN is 0-based.
+
+Tabs inside string literals, |escaped symbol names|, after a single escape
+character, or forming a character literal (#\\<Tab>) are data: replacing them
+with spaces would change the program, so they are not reported.  Tabs in code,
+indentation and comments are reported."
+  (check-type text string)
+  (let ((positions '())
+        (len (length text))
+        (state :code)
+        (comment-depth 0)
+        (line 1)
+        (line-start 0)
+        (reported-line 0)
+        (i 0))
+    (labels ((note-tab (index)
+               (when (/= reported-line line)
+                 (setf reported-line line)
+                 (push (cons line (- index line-start)) positions)))
+             (peek (offset)
+               (let ((j (+ i offset)))
+                 (and (< j len) (char text j))))
+             (advance ()
+               ;; Move past the character at I, keeping track of lines.
+               (when (char= (char text i) #\Newline)
+                 (incf line)
+                 (setf line-start (1+ i)))
+               (incf i)))
+      (loop while (< i len)
+            do (let ((ch (char text i)))
+                 (ecase state
+                   (:code
+                    (cond
+                      ((char= ch #\Tab) (note-tab i) (advance))
+                      ((char= ch #\") (setf state :string) (advance))
+                      ((char= ch #\|) (setf state :bar-symbol) (advance))
+                      ((char= ch #\;) (setf state :line-comment) (advance))
+                      ((char= ch #\\)
+                       ;; Single escape: the next character is data.
+                       (advance)
+                       (when (< i len) (advance)))
+                      ((and (char= ch #\#) (eql (peek 1) #\|))
+                       (setf state :block-comment comment-depth 1)
+                       (advance) (advance))
+                      ((and (char= ch #\#) (eql (peek 1) #\\))
+                       ;; Character literal: the character after #\\ is data.
+                       (advance) (advance)
+                       (when (< i len) (advance)))
+                      (t (advance))))
+                   ((:string :bar-symbol)
+                    (cond
+                      ((char= ch #\\)
+                       (advance)
+                       (when (< i len) (advance)))
+                      ((char= ch (if (eq state :string) #\" #\|))
+                       (setf state :code)
+                       (advance))
+                      (t (advance))))
+                   (:line-comment
+                    (cond
+                      ((char= ch #\Tab) (note-tab i))
+                      ((char= ch #\Newline) (setf state :code)))
+                    (advance))
+                   (:block-comment
+                    (cond
+                      ((char= ch #\Tab) (note-tab i) (advance))
+                      ((and (char= ch #\#) (eql (peek 1) #\|))
+                       (incf comment-depth)
+                       (advance) (advance))
+                      ((and (char= ch #\|) (eql (peek 1) #\#))
+                       (when (zerop (decf comment-depth))
+                         (setf state :code))
+                       (advance) (advance))
+                      (t (advance))))))))
+    (nreverse positions)))
+
 (defmethod base:check-text ((rule no-tabs-rule) text file)
-  "Check that TEXT does not contain tab characters."
+  "Check that TEXT does not contain tab characters outside of literal data."
   (check-type text string)
   (check-type file pathname)
 
-  (let ((violations '()))
-
-    (with-input-from-string (stream text)
-      (loop for line-number from 1
-            for line = (read-line stream nil nil)
-            while line
-            do ;; Check if line contains tab character
-               (let ((tab-pos (position #\Tab line)))
-                 (when tab-pos
-                   (push (make-instance 'violation:violation
-                                        :rule :no-tabs
-                                        :file file
-                                        :line line-number
-                                        :column tab-pos
-                                        :severity (base:rule-severity rule)
-                                        :message "Tab character found (use spaces instead)"
-                                        :fix nil)
-                         violations)))))
-
-    (nreverse violations)))
+  (loop for (line-number . column) in (code-tab-positions text)
+        collect (make-instance 'violation:violation
+                               :rule :no-tabs
+                               :file file
+                               :line line-number
+                               :column column
+                               :severity (base:rule-severity rule)
+                               :message "Tab character found (use spaces instead)"
+                               :fix nil)))
 
 ;;; Final newline rule
 

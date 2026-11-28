@@ -92,10 +92,39 @@
     (let* ((text (format nil "(defun foo ()~%  \"hello~Cworld\"))" #\Tab))
            (rule (make-instance 'rules:no-tabs-rule))
            (violations (rules:check-text rule text #p"test.lisp")))
-      ;; Note: This simple implementation will flag tabs in strings
-      ;; That's acceptable for a text-level rule
-      ;; The test passes as long as it doesn't crash
-      (ok (>= (length violations) 0)))))
+      (ok (null violations))))
+
+  (testing "Valid: tab in a multi-line string literal is ok"
+    (let* ((text (format nil "(defparameter *makefile* \"all:~%~Cmake build~%\")" #\Tab))
+           (rule (make-instance 'rules:no-tabs-rule))
+           (violations (rules:check-text rule text #p"test.lisp")))
+      (ok (null violations))))
+
+  (testing "Valid: tab in |escaped symbol| and character literal is ok"
+    (let* ((text (format nil "(list '|a~Cb| #\\~C 'a\\~Cb)" #\Tab #\Tab #\Tab))
+           (rule (make-instance 'rules:no-tabs-rule))
+           (violations (rules:check-text rule text #p"test.lisp")))
+      (ok (null violations))))
+
+  (testing "Invalid: tab after a string on the same line"
+    (let* ((text (format nil "(foo \"a\\\"b\"~C1)" #\Tab))
+           (rule (make-instance 'rules:no-tabs-rule))
+           (violations (rules:check-text rule text #p"test.lisp")))
+      (ok (= 1 (length violations)))
+      (ok (= 11 (violation:violation-column (first violations))))))
+
+  (testing "Invalid: quote characters in comments and char literals do not start strings"
+    (let* ((text (format nil "; don't \"~%(list #\\\")~%~C1" #\Tab))
+           (rule (make-instance 'rules:no-tabs-rule))
+           (violations (rules:check-text rule text #p"test.lisp")))
+      (ok (= 1 (length violations)))
+      (ok (= 3 (violation:violation-line (first violations))))))
+
+  (testing "Invalid: tab in a comment is reported"
+    (let* ((text (format nil "(foo) ;~Cnote~%#| a~Cb |#" #\Tab #\Tab))
+           (rule (make-instance 'rules:no-tabs-rule))
+           (violations (rules:check-text rule text #p"test.lisp")))
+      (ok (= 2 (length violations))))))
 
 ;;; Final newline tests
 

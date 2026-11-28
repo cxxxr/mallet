@@ -218,6 +218,36 @@ Unlike variable references, this ONLY matches when the name appears in function 
 
 ;;; FLET/LABELS checking
 
+(defun function-name-p (name)
+  "Return T if NAME is a function name: a symbol or (SETF symbol)."
+  (or (and (stringp name)
+           (not (base:keyword-symbol-string-p name)))
+      (and (consp name)
+           (base:symbol-matches-p (first name) "SETF")
+           (consp (rest name))
+           (stringp (second name))
+           (null (cddr name)))))
+
+(defun function-definitions-p (func-defs)
+  "Return T if FUNC-DEFS is a list of local function definitions
+((name lambda-list . body)...), as in FLET and LABELS.
+
+A list that is not shaped like this (e.g. `(labels (loop ...))', a binding of a
+variable named LABELS) is not an FLET/LABELS form and must not be checked as one."
+  (and (a:proper-list-p func-defs)
+       (every (lambda (fd)
+                (and (consp fd)
+                     (function-name-p (first fd))
+                     (consp (rest fd))
+                     (listp (second fd))))
+              func-defs)))
+
+(defun local-function-form-p (expr)
+  "Return T if EXPR is shaped like (FLET|LABELS (definitions...) . body)."
+  (and (consp (rest expr))
+       (function-definitions-p (second expr))))
+
+
 (defun check-flet-bindings (expr line column position-map rule)
   "Check FLET for unused local function bindings."
   (let ((rest-args (rest expr)))
@@ -338,9 +368,9 @@ Unlike variable references, this ONLY matches when the name appears in function 
           (rest-args (rest expr)))
       ;; 1. Dispatch to specific checkers for FLET/LABELS
       (cond
-        ((base:symbol-matches-p head "FLET")
+        ((and (base:symbol-matches-p head "FLET") (local-function-form-p expr))
          (check-flet-bindings expr line column position-map rule))
-        ((base:symbol-matches-p head "LABELS")
+        ((and (base:symbol-matches-p head "LABELS") (local-function-form-p expr))
          (check-labels-bindings expr line column position-map rule)))
 
       ;; 2. Handle special forms for recursion
@@ -348,6 +378,17 @@ Unlike variable references, this ONLY matches when the name appears in function 
         ;; Skip forms that should not be recursed into
         ((should-skip-form-p head)
          nil)
+
+        ;; LET-like forms - the binding list is not a form: check only the
+        ;; init (and step) forms of each binding, then the body.  A binding
+        ;; such as (labels (loop ...)) names a variable LABELS.
+        ((and (binding-form-head-p head)
+              (consp rest-args)
+              (a:proper-list-p rest-args)
+              (a:proper-list-p (first rest-args)))
+         (dolist (subexpr (append (binding-value-forms (first rest-args))
+                                  (rest rest-args)))
+           (check-subexpr subexpr line column position-map rule)))
 
         ;; QUASIQUOTE - only check unquoted parts
         ((quasiquote-form-p head)
@@ -383,19 +424,35 @@ Unlike variable references, this ONLY matches when the name appears in function 
         (t
          (when (and (a:proper-list-p rest-args))
            (dolist (subexpr rest-args)
-             (when (consp subexpr)
-               ;; Look up the position of this subexpression before recursing
-               (multiple-value-bind (subexpr-line subexpr-column)
-                   (parser:find-position subexpr position-map line column)
-                 ;; Recurse using check-form-recursive to get suppression handling
-                 (let ((nested-violations
-                         (base:check-form-recursive rule subexpr *file*
-                                                    (or subexpr-line line)
-                                                    (or subexpr-column column)
-                                                    nil
-                                                    position-map)))
-                   ;; Accumulate violations from nested call
-                   (setf *violations* (append *violations* nested-violations))))))))))))
+             (check-subexpr subexpr line column position-map rule))))))))
+
+(defun check-subexpr (subexpr line column position-map rule)
+  "Check SUBEXPR, a nested form, for unused local functions."
+  (when (consp subexpr)
+    ;; Look up the position of this subexpression before recursing
+    (multiple-value-bind (subexpr-line subexpr-column)
+        (parser:find-position subexpr position-map line column)
+      ;; Recurse using check-form-recursive to get suppression handling
+      (let ((nested-violations
+              (base:check-form-recursive rule subexpr *file*
+                                         (or subexpr-line line)
+                                         (or subexpr-column column)
+                                         nil
+                                         position-map)))
+        ;; Accumulate violations from nested call
+        (setf *violations* (append *violations* nested-violations))))))
+
+(defun binding-form-head-p (head)
+  "Return T if HEAD names a form whose first argument is a list of variable
+bindings (VAR | (VAR [INIT [STEP]])): LET, LET*, PROG, PROG*, DO, DO*."
+  (some (lambda (name) (base:symbol-matches-p head name))
+        '("LET" "LET*" "PROG" "PROG*" "DO" "DO*")))
+
+(defun binding-value-forms (bindings)
+  "Return the init and step forms of BINDINGS, a binding list of LET or DO."
+  (loop for binding in bindings
+        when (and (consp binding) (a:proper-list-p binding))
+          append (copy-list (rest binding))))
 
 ;;; Rule class
 

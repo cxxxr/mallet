@@ -5,7 +5,8 @@
    (#:rules #:mallet/rules)
    (#:config #:mallet/config)
    (#:violation #:mallet/violation)
-   (#:suppression #:mallet/suppression))
+   (#:suppression #:mallet/suppression)
+   (#:utils #:mallet/utils))
   (:export #:lint-file
            #:lint-files
            #:*suppression-state*
@@ -43,6 +44,43 @@ Returns (values final-config ignored-p)."
   (and file-type
        (member file-type (rules:rule-file-types rule))))
 
+(defun make-rule-error-violation (rule file line column condition)
+  "Return a violation reporting that RULE failed with CONDITION at LINE/COLUMN."
+  (make-instance 'violation:violation
+                 :rule :rule-error
+                 :file file
+                 :line line
+                 :column column
+                 :severity :error
+                 :message (format nil "Internal error in rule ~(~A~) (please report): ~A"
+                                  (rules:rule-name rule) condition)
+                 :fix nil))
+
+(defun call-rule-safely (rule file line column thunk)
+  "Call THUNK, which runs RULE and returns its violations.  When the rule
+signals an error, return a single :rule-error violation at LINE/COLUMN instead
+of ending the whole run, so the other forms, rules and files are still
+checked.  In debug mode the error is not handled, so that its backtrace is
+shown."
+  (if (utils:debug-mode-p)
+      (funcall thunk)
+      (handler-case (funcall thunk)
+        (error (condition)
+          (list (make-rule-error-violation rule file line column condition))))))
+
+(defun check-form-safely (rule form file)
+  "Run RULE on FORM, reporting an error of the rule for FORM (see CALL-RULE-SAFELY)."
+  (call-rule-safely rule file (parser:form-line form) (parser:form-column form)
+                    (lambda () (rules:check-form rule form file))))
+
+(defun make-fix-safely (rule text file violation)
+  "Return the fix of RULE for VIOLATION, or NIL when generating it fails:
+the violation is then reported without a fix."
+  (if (utils:debug-mode-p)
+      (rules:make-fix rule text file violation)
+      (handler-case (rules:make-fix rule text file violation)
+        (error () nil))))
+
 (defun process-single-form (form rules file file-type violations)
   "Process a single FORM with RULES, accumulating VIOLATIONS.
 Returns updated violations list."
@@ -50,7 +88,7 @@ Returns updated violations list."
     (when (and (eq (rules:rule-type rule) :form)
                (should-run-rule-on-file-p rule file-type))
       (setf violations
-            (nconc violations (rules:check-form rule form file)))))
+            (nconc violations (check-form-safely rule form file)))))
   violations)
 
 (defun build-disable-intervals (directives last-line)
@@ -429,7 +467,9 @@ If ignored-p is T, the file was ignored and violations will be NIL."
       (when (and (eq (rules:rule-type rule) :text)
                  (should-run-rule-on-file-p rule file-type))
         (setf violations
-              (nconc violations (rules:check-text rule text file)))))
+              (nconc violations
+                     (call-rule-safely rule file 1 0
+                                       (lambda () (rules:check-text rule text file)))))))
 
     ;; Run token-level rules
     (when (some (lambda (r) (eq (rules:rule-type r) :token)) rules)
@@ -438,7 +478,9 @@ If ignored-p is T, the file was ignored and violations will be NIL."
           (when (and (eq (rules:rule-type rule) :token)
                      (should-run-rule-on-file-p rule file-type))
             (setf violations
-                  (nconc violations (rules:check-tokens rule tokens file)))))))
+                  (nconc violations
+                         (call-rule-safely rule file 1 0
+                                           (lambda () (rules:check-tokens rule tokens file)))))))))
 
     ;; Filter text/token violations by comment :disable/:enable directives
     (setf violations
@@ -691,7 +733,7 @@ If ignored-p is T, the file was ignored and violations will be NIL."
         (when rule
           (unless (violation:violation-category v)
             (setf (violation:violation-category v) (rules:rule-category rule)))
-          (let ((fix (rules:make-fix rule text file v)))
+          (let ((fix (make-fix-safely rule text file v)))
             (when fix
               (setf (violation:violation-fix v) fix))))))
 

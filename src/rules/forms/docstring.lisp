@@ -134,7 +134,7 @@ Excludes defmethod (methods inherit docs from the generic function)."
   "Return T if OPTION is a (:documentation \"string\") form."
   (and (consp option)
        (stringp (first option))
-       (base:symbol-matches-p (first option) "DOCUMENTATION")
+       (base:keyword-matches-p (first option) "DOCUMENTATION")
        (consp (rest option))
        (stringp (second option))))
 

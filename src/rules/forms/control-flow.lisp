@@ -77,15 +77,37 @@ Suppressions are handled automatically by the :around method."
                                (base:collect-violations-from-subexprs rule head file
                                                                       actual-line actual-column
                                                                       position-map))
-                     (a:nconcf violations
-                               (base:collect-violations-from-subexprs rule rest-args file
-                                                                      actual-line actual-column
-                                                                      position-map)))))))
+                     (if (case-like-head-p head)
+                         ;; Clause keys of CASE/TYPECASE are data, not forms:
+                         ;; check only the keyform and the clause bodies.
+                         (when (consp rest-args)
+                           (a:nconcf violations
+                                     (base:collect-violations-from-subexprs
+                                      rule (list (first rest-args)) file
+                                      actual-line actual-column position-map))
+                           (loop for clauses on (rest rest-args)
+                                 for clause = (car clauses)
+                                 do (when (consp clause)
+                               (a:nconcf violations
+                                         (base:collect-violations-from-subexprs
+                                          rule (rest clause) file
+                                          actual-line actual-column position-map)))
+                                 while (consp (cdr clauses))))
+                         (a:nconcf violations
+                                   (base:collect-violations-from-subexprs rule rest-args file
+                                                                          actual-line actual-column
+                                                                          position-map))))))))
 
       ;; Start checking from the provided expression
       (check-expr expr line column))
 
     violations))
+
+(defun case-like-head-p (head)
+  "Return T if HEAD names a CASE- or TYPECASE-like operator whose clauses
+start with keys (or types) rather than forms."
+  (some (lambda (name) (base:symbol-matches-p head name))
+        '("CASE" "ECASE" "CCASE" "TYPECASE" "ETYPECASE" "CTYPECASE")))
 
 ;;; Bare-progn rule
 

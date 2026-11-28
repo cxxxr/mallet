@@ -22,6 +22,7 @@
            #:symbol-matches-p
            #:body-docstring
            #:keyword-symbol-string-p
+           #:keyword-matches-p
            #:coalton-form-p
            #:check-text
            #:check-tokens
@@ -121,10 +122,21 @@ String literals without colons are not considered symbols and will not match.
 This prevents false positives from string literals like \"IF\" in code.
 
 Note: Automatically calls symbol-name-from-string on STR, so callers should pass
-the full symbol string (e.g., \"CURRENT:IF\") not the extracted name."
+the full symbol string (e.g., \"CURRENT:IF\") not the extracted name.
+
+Keywords (e.g. \":IF\") never match: a keyword is a self-evaluating datum, not
+the operator NAME.  Use KEYWORD-MATCHES-P to match a keyword such as an option
+name (\":DOCUMENTATION\")."
   (and (stringp str)
        (find #\: str)  ; Require colon to distinguish symbols from string literals
+       (not (keyword-symbol-string-p str))
        (string-equal (symbol-name-from-string str) name)))
+
+(defun keyword-matches-p (str name)
+  "Return T if STR is the string of the keyword whose name is NAME
+(case-insensitive), e.g. (keyword-matches-p \":documentation\" \"DOCUMENTATION\")."
+  (and (keyword-symbol-string-p str)
+       (string-equal str name :start1 1)))
 
 (defun keyword-symbol-string-p (str)
   "Return T if STR represents a keyword symbol (starts with colon, e.g. \":let*\").

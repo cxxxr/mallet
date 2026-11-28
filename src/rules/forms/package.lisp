@@ -524,115 +524,90 @@ package's code nor re-exported via :export."))
                                 violations))))))))
             (nreverse violations)))))))
 
-(defun count-imported-symbols-in-clause (defpackage-expr package-name)
-  "Count the number of symbols imported from PACKAGE-NAME in DEFPACKAGE-EXPR."
-  (let ((count 0))
-    (dolist (clause (cddr defpackage-expr))
-      (when (and (consp clause)
-                 (stringp (first clause))
-                 (string-equal (first clause) ":import-from"))
-        (let ((pkg (second clause)))
-          (when (string-equal (base:symbol-name-from-string pkg) package-name)
-            (setf count (length (cddr clause)))
-            (return)))))
-    count))
+;;; Auto-fix: remove only the unused symbol token (and the whitespace around
+;;; it) from the source text.  The :import-from clause and every paren are kept,
+;;; even when the clause is left without symbols: with package-inferred-system,
+;;; (:import-from #:pkg) still declares the dependency on PKG.
 
-(defun find-import-from-clause-line-range (text violation-line package-name)
-  "Find the line range of the :import-from clause for PACKAGE-NAME containing VIOLATION-LINE.
-Returns a violation-fix for :delete-lines."
-  (let ((lines (uiop:split-string text :separator '(#\Newline)))
-        (start-line nil)
-        (end-line nil))
+(defun horizontal-whitespace-p (ch)
+  "Return T if CH is a space or a tab."
+  (or (char= ch #\Space) (char= ch #\Tab)))
 
-    ;; Search backward to find the :import-from clause start for the correct package
-    (loop for line-num from violation-line downto 1
-          for line-text = (nth (1- line-num) lines)
-          do (when (and (search ":import-from" line-text :test #'char-equal)
-                        (search package-name line-text :test #'char-equal))
-               (setf start-line line-num)
-               (return)))
+(defun symbol-token-name (token)
+  "Return the symbol name written by TOKEN: #:foo, :foo, foo or \"FOO\" => foo."
+  (string-trim "\"" (subseq token (cond ((and (>= (length token) 2)
+                                              (string= "#:" token :end2 2))
+                                         2)
+                                        ((and (>= (length token) 1)
+                                              (char= (char token 0) #\:))
+                                         1)
+                                        (t 0)))))
 
-    (unless start-line
-      (return-from find-import-from-clause-line-range nil))
+(defun import-symbol-deletion-fix (lines line column)
+  "Return a :delete-range fix removing the symbol token at LINE/COLUMN of LINES
+together with the whitespace that separates it from the previous token.
 
-    ;; Find the end by counting parens from start-line
-    (let ((paren-depth 0)
-          (found-open nil))
-      (loop for line-num from start-line to (length lines)
-            for line-text = (nth (1- line-num) lines)
-            do (loop for ch across line-text
-                     do (cond
-                          ((char= ch #\()
-                           (incf paren-depth)
-                           (setf found-open t))
-                          ((char= ch #\))
-                           (decf paren-depth)
-                           (when (and found-open (zerop paren-depth))
-                             (setf end-line line-num)
-                             (return-from find-import-from-clause-line-range
-                               (violation:make-violation-fix
-                                :type :delete-lines
-                                :start-line start-line
-                                :end-line end-line))))))
-            when (and found-open (zerop paren-depth))
-              do (return)))
-
-    ;; If we get here, couldn't find balanced parens
-    nil))
+Each fix deletes only the gap before its token and the token itself, so the
+fixes computed for several symbols of one clause never overlap and can all be
+applied: what followed the token (a space, the next symbol, closing parens or
+a comment) then follows the previous token.  When the previous line ends with
+a comment, the gap cannot be deleted (the code after the token would become
+part of the comment): only the token is deleted, or, when nothing follows it
+on its line, the token's line is joined to the end of the comment."
+  (let* ((line-text (nth (1- line) lines))
+         (end (find-symbol-end-column line-text column))
+         (rest-blank-p (every #'horizontal-whitespace-p (subseq line-text end))))
+    (flet ((range (start-line start-column)
+             (violation:make-violation-fix :type :delete-range
+                                           :start-line start-line
+                                           :start-column start-column
+                                           :end-line line
+                                           :end-column end)))
+      ;; Find the previous non-whitespace character: PREV-LINE / PREV-COLUMN
+      (let ((prev-line line)
+            (prev-column (position-if-not #'horizontal-whitespace-p line-text
+                                          :end column :from-end t)))
+        (loop while (and (null prev-column) (> prev-line 1))
+              do (decf prev-line)
+                 (setf prev-column
+                       (position-if-not #'horizontal-whitespace-p
+                                        (nth (1- prev-line) lines)
+                                        :from-end t)))
+        (if (null prev-column)
+            (range line column)
+            (let ((comment-start (base:find-comment-start (nth (1- prev-line) lines))))
+              (cond
+                ;; Previous token: delete the gap after it and the token
+                ((or (null comment-start) (< prev-column comment-start))
+                 (range prev-line (1+ prev-column)))
+                ;; After a comment, alone on its line: delete the line break
+                ;; after the comment, the indentation and the token, so that
+                ;; no blank line is left (nothing follows the token)
+                (rest-blank-p
+                 (range prev-line (length (nth (1- prev-line) lines))))
+                ;; After a comment: delete the token only
+                (t
+                 (range line column)))))))))
 
 (defmethod base:make-fix ((rule unused-imported-symbols-rule) text file violation)
-  "Generate minimal fix for unused imported symbol - remove just that line.
-Preserves comments, formatting, and structural close parens."
+  "Generate a fix for an unused imported symbol: remove that symbol's token only.
+Preserves comments, formatting, the other symbols, and every paren."
+  (declare (ignore file))
   (check-type text string)
-
-  ;; Extract the unused symbol and package from the violation message
-  ;; Message format: "Imported symbol 'SYM' from PKG is unused"
-  (let* ((message (violation:violation-message violation))
-         (symbol (extract-unused-symbol-from-message message))
-         ;; Extract package name
-         (pkg-start (search " from " message))
-         (pkg-end (when pkg-start (search " is unused" message)))
-         (package (when (and pkg-start pkg-end)
-                    (string-upcase (string-trim " " (subseq message (+ pkg-start 6) pkg-end))))))
-    (unless (and symbol package)
-      (return-from base:make-fix nil))
-
-    ;; Re-parse to check if this is the last symbol in the import-from clause
-    (let* ((all-forms (nth-value 0 (parser:parse-forms text file)))
-           (defpkg-form (find-if
-                         (lambda (f)
-                           (let ((expr (parser:form-expr f)))
-                             (and (defpackage-form-p expr)
-                                  (or
-                                   (and (violation:violation-end-line violation)
-                                        (= (parser:form-end-line f) (violation:violation-end-line violation))
-                                        (= (parser:form-end-column f) (violation:violation-end-column violation)))
-                                   (and (<= (parser:form-line f) (violation:violation-line violation))
-                                        (>= (parser:form-end-line f) (violation:violation-line violation)))))))
-                         all-forms)))
-      (unless defpkg-form
-        (return-from base:make-fix nil))
-
-      (let* ((defpkg-expr (parser:form-expr defpkg-form))
-             (symbol-count (count-imported-symbols-in-clause defpkg-expr package))
-             (violation-line (violation:violation-line violation))
-             (violation-col (violation:violation-column violation)))
-
-        (cond
-          ;; Last symbol: delete entire :import-from clause
-          ((= symbol-count 1)
-           (find-import-from-clause-line-range text violation-line package))
-
-          (t
-           (let* ((lines (uiop:split-string text :separator '(#\Newline)))
-                  (line-text (nth (1- violation-line) lines))
-                  (end-col (find-symbol-end-column line-text violation-col)))
-             (if end-col
-                 (make-single-line-deletion-fix lines violation-line end-col)
-                 (violation:make-violation-fix
-                  :type :delete-lines
-                  :start-line violation-line
-                  :end-line violation-line)))))))))
+  (let* ((symbol (extract-unused-symbol-from-message (violation:violation-message violation)))
+         (lines (uiop:split-string text :separator '(#\Newline)))
+         (line (violation:violation-line violation))
+         (column (violation:violation-column violation))
+         (line-text (when (<= 1 line (length lines)) (nth (1- line) lines))))
+    ;; Only fix when the violation points at the token of the unused symbol
+    (when (and symbol
+               line-text
+               (< column (length line-text))
+               (string-equal (symbol-token-name
+                              (subseq line-text column
+                                      (find-symbol-end-column line-text column)))
+                             symbol))
+      (import-symbol-deletion-fix lines line column))))
 
 ;;; No Package Use Rule
 

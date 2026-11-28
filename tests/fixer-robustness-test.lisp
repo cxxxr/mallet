@@ -363,3 +363,50 @@
                     "Two repeated runs produce byte-identical output ordering")))))
         (dolist (p files)
           (delete-file-if-present p)))))
+
+;;; Overlapping fixes: a fix whose span overlaps a fix already applied in the
+;;; same run is skipped (left for the next run) instead of being applied to
+;;; text that changed under it.
+
+(deftest fixer-skips-overlapping-fix-test
+  (testing "Two fixes of the same line: one is applied, the other is reported unfixed"
+    (let ((test-file (merge-pathnames "mallet-overlap-fix-test.lisp" (uiop:temporary-directory))))
+      (unwind-protect
+           (progn
+             (with-open-file (s test-file :direction :output
+                                          :if-exists :supersede
+                                          :if-does-not-exist :create)
+               (format s "line one   ~%line two~%"))
+             (multiple-value-bind (count fixed unfixed)
+                 (fixer:apply-fixes
+                  (list (make-replace-violation test-file 1 "line one")
+                        (make-replace-violation test-file 1 "LINE ONE")))
+               (declare (ignore fixed))
+               (ok (= count 1))
+               (ok (= (length unfixed) 1))
+               (ok (search "line two" (uiop:read-file-string test-file)))))
+        (delete-file-if-present test-file)))))
+
+(deftest fixer-applies-adjacent-ranges-test
+  (testing "Delete-range fixes that only touch are all applied"
+    (let ((test-file (merge-pathnames "mallet-adjacent-fix-test.lisp" (uiop:temporary-directory))))
+      (flet ((range-violation (column start end)
+               (make-instance 'violation:violation
+                              :rule :unused-imported-symbols
+                              :file test-file :line 1 :column column
+                              :severity :warning :message "unused"
+                              :fix (violation:make-violation-fix
+                                    :type :delete-range
+                                    :start-line 1 :start-column start
+                                    :end-line 1 :end-column end))))
+        (unwind-protect
+             (progn
+               (with-open-file (s test-file :direction :output
+                                            :if-exists :supersede
+                                            :if-does-not-exist :create)
+                 (format s "(a b c d)~%"))
+               ;; delete " b" and " c": [2,4) and [4,6)
+               (fixer:apply-fixes (list (range-violation 3 2 4)
+                                        (range-violation 5 4 6)))
+               (ok (string= (uiop:read-file-string test-file) (format nil "(a d)~%"))))
+          (delete-file-if-present test-file))))))

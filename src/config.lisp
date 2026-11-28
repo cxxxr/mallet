@@ -592,6 +592,17 @@ preset is resolved and returned."
 
 ;;; Rule selection
 
+(defun path-pattern-match-p (pattern match-path)
+  "Return T if the :for-paths or :ignore PATTERN matches MATCH-PATH.
+A pattern without wildcards that names a directory, e.g. \"tests\" or
+\"lisp/test\", also matches every file under that directory: it is matched
+as \"lisp/test/\" as well."
+  (or (glob:glob-path-match pattern match-path)
+      (and (plusp (length pattern))
+           (not (find-if (lambda (ch) (find ch "*?[{")) pattern))
+           (char/= (char pattern (1- (length pattern))) #\/)
+           (glob:glob-path-match (concatenate 'string pattern "/") match-path))))
+
 (defun get-rules-for-file (config file-path)
   "Get the list of rule instances that apply to FILE-PATH, filtering out disabled rules."
   (check-type config config)
@@ -617,7 +628,7 @@ preset is resolved and returned."
     ;; Check path-specific rules first
     (loop for path-override in (config-path-rules config)
           when (some (lambda (pattern)
-                       (glob:glob-path-match pattern match-path))
+                       (path-pattern-match-p pattern match-path))
                      (path-override-patterns path-override))
             ;; Found matching path-specific rules - filter out disabled ones
             return (remove-if (lambda (rule)
@@ -837,7 +848,7 @@ Returns T if the file matches any ignore pattern, NIL otherwise."
                           file-namestring)))))
     ;; Check if any ignore pattern matches the file
     (some (lambda (pattern)
-            (glob:glob-path-match pattern match-path))
+            (path-pattern-match-p pattern match-path))
           ignore-patterns)))
 
 ;;; CLI override merging

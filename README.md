@@ -209,7 +209,7 @@ A user-defined `:default` is picked automatically when no `--preset` flag is giv
 **Path overrides:**
 
 Use `:for-paths` to apply different rules to specific directories or files:
-- Directory names: `"tests"` → matches `tests/**/*.{lisp,asd}`
+- Directory names: `"tests"`, `"lisp/test"` → match `tests/**/*.{lisp,asd}`, `lisp/test/**/*.{lisp,asd}`
 - Glob patterns: `"src/**/*.lisp"` → matches pattern exactly
 
 Mallet auto-discovers `.mallet.lisp` by walking up from the current directory.
