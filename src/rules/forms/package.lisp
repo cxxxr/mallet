@@ -552,8 +552,8 @@ fixes computed for several symbols of one clause never overlap and can all be
 applied: what followed the token (a space, the next symbol, closing parens or
 a comment) then follows the previous token.  When the previous line ends with
 a comment, the gap cannot be deleted (the code after the token would become
-part of the comment): only the token is deleted, with its indentation when
-nothing else is left on its line."
+part of the comment): only the token is deleted, or, when nothing follows it
+on its line, the token's line is joined to the end of the comment."
   (let* ((line-text (nth (1- line) lines))
          (end (find-symbol-end-column line-text column))
          (rest-blank-p (every #'horizontal-whitespace-p (subseq line-text end))))
@@ -580,9 +580,11 @@ nothing else is left on its line."
                 ;; Previous token: delete the gap after it and the token
                 ((or (null comment-start) (< prev-column comment-start))
                  (range prev-line (1+ prev-column)))
-                ;; After a comment, alone on its line: delete indentation and token
+                ;; After a comment, alone on its line: delete the line break
+                ;; after the comment, the indentation and the token, so that
+                ;; no blank line is left (nothing follows the token)
                 (rest-blank-p
-                 (range line 0))
+                 (range prev-line (length (nth (1- prev-line) lines))))
                 ;; After a comment: delete the token only
                 (t
                  (range line column)))))))))

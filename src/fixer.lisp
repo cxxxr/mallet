@@ -39,8 +39,10 @@ Returns (values fixed-count fixed-violations unfixed-violations write-error-p)
     (dolist (file (sorted-hash-keys by-file))
       (let ((file-violations (gethash file by-file)))
         (handler-case
-            (let ((fixed (apply-fixes-to-file file file-violations :dry-run dry-run)))
-              (setf fixed-violations (nconc fixed-violations fixed)))
+            (multiple-value-bind (fixed skipped)
+                (apply-fixes-to-file file file-violations :dry-run dry-run)
+              (setf fixed-violations (nconc fixed-violations fixed))
+              (setf unfixed-violations (nconc skipped unfixed-violations)))
           (error (e)
             (setf write-error-p t)
             (report-write-error file e)
@@ -60,15 +62,21 @@ FILE - Pathname to fix
 VIOLATIONS - List of violations for this file (all must have fix metadata)
 DRY-RUN - If T, don't write file
 
-Returns list of violations that were successfully fixed."
+Returns (values fixed-violations skipped-violations).  A violation is skipped
+when its fix overlaps another fix applied in this run; it can be fixed by the
+next run."
   (check-type file pathname)
   (check-type violations list)
 
   ;; Read file content
   (let ((text (uiop:read-file-string file)))
 
-    ;; Sort violations bottom to top (by line, then by column within a line)
-    ;; so that applying a fix does not move the text of the fixes still to apply.
+    ;; Every fix was computed against the original TEXT.  Accept fixes in
+    ;; violation order (bottom to top), skipping a fix whose span overlaps the
+    ;; span of a fix already accepted: applying it to the changed text could
+    ;; undo or corrupt the other fix.  A skipped violation is left for the
+    ;; next run.  Accepted fixes are applied from the end of the text to the
+    ;; start, so each one still finds its text at its original position.
     (let ((sorted (sort (copy-list violations)
                         (lambda (a b)
                           (let ((line-a (violation:violation-line a))
@@ -76,29 +84,78 @@ Returns list of violations that were successfully fixed."
                             (or (> line-a line-b)
                                 (and (= line-a line-b)
                                      (> (violation:violation-column a)
-                                        (violation:violation-column b)))))))))
+                                        (violation:violation-column b))))))))
+          (accepted-keys (make-hash-table :test 'equal))
+          (accepted-fixes '())
+          (fixed '())
+          (skipped '()))
+      (dolist (v sorted)
+        (let* ((fix (violation:violation-fix v))
+               (key (fix-key fix)))
+          (cond
+            ;; Same fix as one already accepted (e.g. shared by several violations)
+            ((gethash key accepted-keys)
+             (push v fixed))
+            ((some (lambda (other) (fix-spans-overlap-p fix other)) accepted-fixes)
+             (push v skipped))
+            (t
+             (setf (gethash key accepted-keys) t)
+             (push fix accepted-fixes)
+             (push v fixed)))))
 
-      ;; Deduplicate identical fixes (e.g., multiple violations deleting same clause)
-      (let ((seen-fixes (make-hash-table :test 'equal))
-            (unique-fixes '()))
-        (dolist (v sorted)
-          (let ((fix (violation:violation-fix v)))
-            (when fix
-              (let ((fix-key (fix-key fix)))
-                (unless (gethash fix-key seen-fixes)
-                  (setf (gethash fix-key seen-fixes) t)
-                  (push fix unique-fixes))))))
-
-        ;; Apply each unique fix
-        (dolist (fix (nreverse unique-fixes))
-          (setf text (apply-fix text fix))))
+      (dolist (fix (sort accepted-fixes #'span-position> :key #'fix-span-start))
+        (setf text (apply-fix text fix)))
 
       ;; Write fixed content back to file atomically (unless dry-run)
       (unless dry-run
         (atomic-write-file file text))
 
-      ;; Return list of fixed violations
-      (remove-if-not #'violation:violation-fix violations))))
+      (values (nreverse fixed) (nreverse skipped)))))
+
+(defun fix-span (fix)
+  "Return the span of the original text that FIX changes, as
+(values start-line start-column end-line end-column).  Line-based fixes
+span whole lines; :append-to-file spans the end of the file."
+  (let ((whole most-positive-fixnum))
+    (ecase (violation:violation-fix-type fix)
+      (:replace-line
+       (let ((n (violation:violation-fix-line-number fix)))
+         (values n 0 n whole)))
+      ((:delete-lines :replace-form)
+       (values (violation:violation-fix-start-line fix) 0
+               (violation:violation-fix-end-line fix) whole))
+      (:delete-range
+       (values (violation:violation-fix-start-line fix)
+               (violation:violation-fix-start-column fix)
+               (violation:violation-fix-end-line fix)
+               (violation:violation-fix-end-column fix)))
+      (:append-to-file
+       (values whole whole whole whole)))))
+
+(defun fix-span-start (fix)
+  "Return the start of FIX's span as (LINE . COLUMN)."
+  (multiple-value-bind (line column) (fix-span fix)
+    (cons line column)))
+
+(defun span-position< (a b)
+  "Return T if position A, a (LINE . COLUMN) cons, is before position B."
+  (or (< (car a) (car b))
+      (and (= (car a) (car b)) (< (cdr a) (cdr b)))))
+
+(defun span-position> (a b)
+  "Return T if position A is after position B."
+  (span-position< b a))
+
+(defun fix-spans-overlap-p (fix-a fix-b)
+  "Return T if the spans of FIX-A and FIX-B overlap.  Spans that only touch
+\(one ends where the other starts) do not overlap."
+  (if (or (eq (violation:violation-fix-type fix-a) :append-to-file)
+          (eq (violation:violation-fix-type fix-b) :append-to-file))
+      nil
+      (multiple-value-bind (a-start-line a-start-col a-end-line a-end-col) (fix-span fix-a)
+        (multiple-value-bind (b-start-line b-start-col b-end-line b-end-col) (fix-span fix-b)
+          (and (span-position< (cons a-start-line a-start-col) (cons b-end-line b-end-col))
+               (span-position< (cons b-start-line b-start-col) (cons a-end-line a-end-col)))))))
 
 (defun sorted-hash-keys (hash-table)
   "Return HASH-TABLE keys sorted by pathname namestring."

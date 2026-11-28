@@ -1167,6 +1167,28 @@ inside quoted and backquoted parts.  Handles dotted and circular lists."
                  (t nil))))
       (walk tree))))
 
+(defun local-macro-definitions-mention-p (definitions target-name symbol-macros-p)
+  "Return T if TARGET-NAME occurs in the expansion part of DEFINITIONS, the
+definition list of a MACROLET ((name lambda-list . body)...) or, when
+SYMBOL-MACROS-P, of a SYMBOL-MACROLET ((name expansion)...).  The macro names
+and lambda lists are skipped, and so is a MACROLET definition with a
+parameter named TARGET-NAME: that parameter is not the outer variable."
+  (if (a:proper-list-p definitions)
+      (some (lambda (definition)
+              (and (consp definition)
+                   (if symbol-macros-p
+                       (tree-mentions-name-p (cdr definition) target-name)
+                       (and (consp (cdr definition))
+                            ;; A macro parameter of the same name shadows the
+                            ;; variable inside this definition
+                            (notany (lambda (param)
+                                      (string-equal (base:symbol-name-from-string param)
+                                                    target-name))
+                                    (extract-from-pattern (second definition)))
+                            (tree-mentions-name-p (cddr definition) target-name)))))
+            definitions)
+      (tree-mentions-name-p definitions target-name)))
+
 (defun find-references-with-shadows (var-name body shadows)
   "Find if VAR-NAME is referenced in BODY, respecting pre-computed SHADOWS.
 This is Phase 2 of the two-phase reference finding approach. It searches for
@@ -1279,7 +1301,9 @@ IN-FUNCTION-POSITION is true if we're looking at the first element of a form (fu
                           ((and (or (base:symbol-matches-p (first expr) "MACROLET")
                                     (base:symbol-matches-p (first expr) "SYMBOL-MACROLET"))
                                 (consp (rest expr)))
-                           (or (tree-mentions-name-p (second expr) target-name)
+                           (or (local-macro-definitions-mention-p
+                                (second expr) target-name
+                                (base:symbol-matches-p (first expr) "SYMBOL-MACROLET"))
                                (let ((*parsing-context* :known-body))
                                  (some (lambda (form) (search-expr form nil))
                                        (cddr expr)))))

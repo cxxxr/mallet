@@ -133,3 +133,10 @@
            (rule (make-instance 'rules:if-without-else-rule))
            (violations (rules:check-form rule (first forms) #p"test.lisp")))
       (ok (= (length violations) 2)))))
+
+(deftest if-without-else-dotted-case-clauses
+  (testing "A CASE form with a dotted clause list is checked without error"
+    (let* ((code "(defun f (x) (case x (1 (if x 1)) . more))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:if-without-else-rule)))
+      (ok (listp (rules:check-form rule (first forms) #p"test.lisp"))))))

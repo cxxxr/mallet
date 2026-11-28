@@ -164,17 +164,18 @@
     (let ((rule (make-instance 'rules:unused-imported-symbols-rule)))
       (ok (eq (rules:rule-severity rule) :warning)))))
 
-(defun fix-code (code)
-  "Lint CODE with unused-imported-symbols, apply the fixes with the fixer and
-return (values fixed-text violation-count)."
+(defun fix-code (code &optional extra-rules)
+  "Lint CODE with unused-imported-symbols (and EXTRA-RULES, rule keywords),
+apply the fixes with the fixer and return
+(values fixed-text unused-import-violation-count)."
   (with-test-file (tmpfile code)
     (let* ((config (config:make-config
-                    :rules (list (make-instance 'rules:unused-imported-symbols-rule))))
-           (violations (remove :unused-imported-symbols
-                               (engine:lint-file tmpfile :config config)
-                               :key #'violation:violation-rule :test-not #'eq)))
-      (fixer:apply-fixes-to-file tmpfile violations)
-      (values (uiop:read-file-string tmpfile) (length violations)))))
+                    :rules (cons (make-instance 'rules:unused-imported-symbols-rule)
+                                 (mapcar #'rules:make-rule extra-rules))))
+           (violations (engine:lint-file tmpfile :config config)))
+      (fixer:apply-fixes-to-file tmpfile (remove-if-not #'violation:violation-fix violations))
+      (values (uiop:read-file-string tmpfile)
+              (count :unused-imported-symbols violations :key #'violation:violation-rule)))))
 
 (defun readable-p (text)
   "Return T if TEXT reads as a sequence of complete forms."
@@ -284,6 +285,33 @@ return (values fixed-text violation-count)."
       (ok (= count 4))
       (ok (search "(:import-from :b #:y ; comment
                 #:v)" result))
+      (ok (readable-p result))))
+
+  (testing "Auto-fix after a comment does not leave a blank line"
+    (multiple-value-bind (result count)
+        (fix-code "(defpackage :p
+  (:use :cl)
+  (:import-from :b #:w ; comment
+                #:v
+                #:u)
+  (:export #:f))
+(in-package :p)
+(defun f () (list (w) (u)))")
+      (ok (= count 1))
+      (ok (search "(:import-from :b #:w ; comment
+                #:u)" result))
+      (ok (readable-p result))))
+
+  (testing "Auto-fix together with an overlapping trailing-whitespace fix keeps parens"
+    (multiple-value-bind (result count)
+        (fix-code (format nil "(defpackage :p
+  (:use :cl)
+  (:import-from :q #:a   ~%                #:b)
+  (:export #:f))
+(in-package :p)
+(defun f () (a))") '(:trailing-whitespace))
+      (ok (= count 1))
+      (ok (search "(:import-from :q #:a)" result))
       (ok (readable-p result))))
 
   (testing "Auto-fix handles multiple unused symbols"

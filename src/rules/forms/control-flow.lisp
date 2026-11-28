@@ -85,12 +85,14 @@ Suppressions are handled automatically by the :around method."
                                      (base:collect-violations-from-subexprs
                                       rule (list (first rest-args)) file
                                       actual-line actual-column position-map))
-                           (dolist (clause (rest rest-args))
-                             (when (consp clause)
+                           (loop for clauses on (rest rest-args)
+                                 for clause = (car clauses)
+                                 do (when (consp clause)
                                (a:nconcf violations
                                          (base:collect-violations-from-subexprs
                                           rule (rest clause) file
-                                          actual-line actual-column position-map)))))
+                                          actual-line actual-column position-map)))
+                                 while (consp (cdr clauses))))
                          (a:nconcf violations
                                    (base:collect-violations-from-subexprs rule rest-args file
                                                                           actual-line actual-column

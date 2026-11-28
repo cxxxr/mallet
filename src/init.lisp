@@ -16,8 +16,11 @@ sorted by count descending."
   (let ((counts (make-hash-table :test 'eq)))
     (dolist (v violations)
       (let ((rule-name (violation:violation-rule v)))
-        (setf (gethash rule-name counts)
-              (1+ (gethash rule-name counts 0)))))
+        ;; :rule-error reports an internal error of a rule, not a rule that
+        ;; can be disabled
+        (unless (eq rule-name :rule-error)
+          (setf (gethash rule-name counts)
+                (1+ (gethash rule-name counts 0))))))
     (let ((result '()))
       (maphash (lambda (k v)
                  (push (cons k v) result))

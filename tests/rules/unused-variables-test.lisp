@@ -2095,6 +2095,15 @@
            (violations (rules:check-form rule (first forms) #p"test.lisp")))
       (ok (null violations))))
 
+  (testing "Invalid: a macrolet parameter with the same name is not a reference"
+    (let* ((code "(defun f (key)
+                     (macrolet ((m (key) `(list ,key)))
+                       (m 1)))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:unused-variables-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (= 1 (length violations)))))
+
   (testing "Invalid: a variable not mentioned in the macrolet is still unused"
     (let* ((code "(defun f (x y)
                      (macrolet ((m (k) `(list ,k)))
