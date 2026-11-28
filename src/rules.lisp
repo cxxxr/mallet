@@ -5,6 +5,7 @@
                  #:mallet/rules/text
                  #:mallet/rules/tokens/bare-float-literal
                  #:mallet/rules/tokens/double-colon-access
+                 #:mallet/rules/tokens/prefer-local-nickname
                  #:mallet/rules/forms/control-flow
                  #:mallet/rules/forms/variables
                  #:mallet/rules/forms/local-functions
@@ -40,6 +41,7 @@
     ;; Token rules
     :bare-float-literal
     :double-colon-access
+    :prefer-local-nickname
 
     ;; Form rules
     :missing-else
@@ -118,6 +120,8 @@ Severity and category defaults are defined in each rule class's :default-initarg
        (apply #'make-instance 'bare-float-literal-rule options))
       (:double-colon-access
        (apply #'make-instance 'double-colon-access-rule options))
+      (:prefer-local-nickname
+       (apply #'make-instance 'prefer-local-nickname-rule options))
 
       ;; Form rules
       (:missing-else

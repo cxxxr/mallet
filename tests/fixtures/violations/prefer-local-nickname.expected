@@ -1,0 +1,6 @@
+# Expected violations for prefer-local-nickname.lisp
+# Rule detects symbols qualified with a hierarchical package name
+
+9:3 prefer-local-nickname warning
+12:12 prefer-local-nickname warning
+12:32 prefer-local-nickname warning
