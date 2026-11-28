@@ -16,7 +16,7 @@ A simple start, with room to grow.
 
 ### From a release (recommended)
 
-Pre-built binaries are published on the [GitHub Releases](https://github.com/fukamachi/mallet/releases) page for `linux-x86_64`, `linux-aarch64`, `darwin-x86_64`, and `darwin-aarch64`.
+Pre-built binaries of this fork are published on the [GitHub Releases](https://github.com/cxxxr/mallet/releases) page for `linux-x86_64` and `linux-aarch64` (no macOS build: it only took time).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/fukamachi/mallet/main/scripts/install.sh | sh
