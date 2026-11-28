@@ -67,9 +67,16 @@ Returns list of violations that were successfully fixed."
   ;; Read file content
   (let ((text (uiop:read-file-string file)))
 
-    ;; Sort violations by line number (bottom to top) to preserve line numbers
-    (let ((sorted (sort (copy-list violations) #'>
-                        :key #'violation:violation-line)))
+    ;; Sort violations bottom to top (by line, then by column within a line)
+    ;; so that applying a fix does not move the text of the fixes still to apply.
+    (let ((sorted (sort (copy-list violations)
+                        (lambda (a b)
+                          (let ((line-a (violation:violation-line a))
+                                (line-b (violation:violation-line b)))
+                            (or (> line-a line-b)
+                                (and (= line-a line-b)
+                                     (> (violation:violation-column a)
+                                        (violation:violation-column b)))))))))
 
       ;; Deduplicate identical fixes (e.g., multiple violations deleting same clause)
       (let ((seen-fixes (make-hash-table :test 'equal))

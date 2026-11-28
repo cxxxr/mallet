@@ -391,6 +391,25 @@
         (ok (member :unused-variables rule-names))
         (ok (= 80 (rules:line-length-rule-max-length line-length-rule))))))
 
+  (testing "For-paths with a directory path of more than one segment"
+    (let* ((sexp '(:mallet-config
+                   (:enable :unused-variables)
+                   (:for-paths ("lisp/test")
+                    (:disable :unused-variables))))
+           (cfg (config:parse-config sexp)))
+      (flet ((enabled-p (path)
+               (member :unused-variables
+                       (mapcar #'rules:rule-name (config:get-rules-for-file cfg path)))))
+        (ok (not (enabled-p #P"/lisp/test/t.lisp")))
+        (ok (not (enabled-p #P"/lisp/test/deep/u.lisp")))
+        (ok (enabled-p #P"/lisp/other/t.lisp"))
+        (ok (enabled-p #P"/lisp/test-utils.lisp")))))
+
+  (testing "Ignore with a directory path of more than one segment"
+    (let ((cfg (config:parse-config '(:mallet-config (:ignore "lisp/vendor")))))
+      (ok (config:file-ignored-p cfg #P"/lisp/vendor/x.lisp"))
+      (ok (not (config:file-ignored-p cfg #P"/lisp/src/x.lisp")))))
+
   (testing "For-paths with multiple file paths"
     (let* ((sexp '(:mallet-config
                    (:enable :unused-variables)

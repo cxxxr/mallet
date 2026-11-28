@@ -5,7 +5,8 @@
    (#:rules #:mallet/rules)
    (#:config #:mallet/config)
    (#:violation #:mallet/violation)
-   (#:suppression #:mallet/suppression))
+   (#:suppression #:mallet/suppression)
+   (#:utils #:mallet/utils))
   (:export #:lint-file
            #:lint-files
            #:*suppression-state*
@@ -43,6 +44,29 @@ Returns (values final-config ignored-p)."
   (and file-type
        (member file-type (rules:rule-file-types rule))))
 
+(defun make-rule-error-violation (rule form file condition)
+  "Return a violation reporting that RULE failed with CONDITION on FORM."
+  (make-instance 'violation:violation
+                 :rule :rule-error
+                 :file file
+                 :line (parser:form-line form)
+                 :column (parser:form-column form)
+                 :severity :error
+                 :message (format nil "Internal error in rule ~(~A~) (please report): ~A"
+                                  (rules:rule-name rule) condition)
+                 :fix nil))
+
+(defun check-form-safely (rule form file)
+  "Run RULE on FORM.  When the rule signals an error, return a single
+:rule-error violation for FORM instead of ending the whole run, so the
+other forms and files are still checked.  In debug mode the error is not
+handled, so that its backtrace is shown."
+  (if (utils:debug-mode-p)
+      (rules:check-form rule form file)
+      (handler-case (rules:check-form rule form file)
+        (error (condition)
+          (list (make-rule-error-violation rule form file condition))))))
+
 (defun process-single-form (form rules file file-type violations)
   "Process a single FORM with RULES, accumulating VIOLATIONS.
 Returns updated violations list."
@@ -50,7 +74,7 @@ Returns updated violations list."
     (when (and (eq (rules:rule-type rule) :form)
                (should-run-rule-on-file-p rule file-type))
       (setf violations
-            (nconc violations (rules:check-form rule form file)))))
+            (nconc violations (check-form-safely rule form file)))))
   violations)
 
 (defun build-disable-intervals (directives last-line)

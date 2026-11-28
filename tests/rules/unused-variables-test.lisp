@@ -2009,3 +2009,98 @@
            (rule (make-instance 'rules:unused-variables-rule))
            (violations (rules:check-form rule (first forms) #p"test.lisp")))
       (ok (null violations)))))
+
+(deftest unused-local-functions-variable-named-labels
+  (testing "Valid: a let*-bound variable named LABELS is not a LABELS form"
+    (let* ((code "(defun f (layout-edges edges)
+                     (let* ((n (length edges))
+                            (labels (loop for e in layout-edges
+                                          for edge in edges
+                                          for label = (third edge)
+                                          unless (equal label \"\")
+                                            collect (destructuring-bind (x y) e
+                                                      (list x y label n)))))
+                       labels))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:unused-local-functions-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (null violations))))
+
+  (testing "Valid: a let-bound variable named FLET whose init is a list of lists"
+    (let* ((code "(defun g () (let ((flet (list (list 1 2) (list 3 4)))) flet))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:unused-local-functions-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (null violations))))
+
+  (testing "Invalid: unused FLET inside a LET init form is still reported"
+    (let* ((code "(defun h () (let ((x (flet ((unused-fn (y) y)) 1))) x))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:unused-local-functions-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (= (length violations) 1))
+      (ok (search "unused-fn" (violation:violation-message (first violations)))))))
+
+(deftest loop-dotted-destructuring-in-let*
+  (testing "Valid: dotted LOOP destructuring pattern inside let* does not crash"
+    (let* ((code "(defun f (specs)
+                     (let* ((a 1)
+                            (b (loop for (x y . plist) in specs
+                                     collect (list x y plist a))))
+                       b))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:unused-variables-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (null violations))))
+
+  (testing "Invalid: unused let* variable is still reported next to a dotted pattern"
+    (let* ((code "(defun f (specs)
+                     (let* ((a 1)
+                            (b (loop for (x . rest) in specs
+                                     collect (cons x rest))))
+                       b))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:unused-variables-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (= 1 (length violations)))
+      (ok (search "'a'" (violation:violation-message (first violations)))))))
+
+(deftest macrolet-expansion-references
+  (testing "Valid: parameters referenced only in a macrolet's backquoted expansion"
+    (let* ((code "(defun same-p (this other)
+                     (macrolet ((same (key) `(equal (getf this ,key) (getf other ,key))))
+                       (and (same :a) (same :b))))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:unused-variables-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (null violations))))
+
+  (testing "Valid: let variable read through a macrolet"
+    (let* ((code "(defun f (n)
+                     (let ((table (make-array n)))
+                       (macrolet ((at (i) `(aref table ,i)))
+                         (at 0))))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:unused-variables-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (null violations))))
+
+  (testing "Valid: let variable read through a symbol-macrolet"
+    (let* ((code "(defun f (v)
+                     (let ((cell (list v)))
+                       (symbol-macrolet ((it (car cell)))
+                         it)))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:unused-variables-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (null violations))))
+
+  (testing "Invalid: a variable not mentioned in the macrolet is still unused"
+    (let* ((code "(defun f (x y)
+                     (macrolet ((m (k) `(list ,k)))
+                       (m x)))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:unused-variables-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (= 1 (length violations)))
+      (ok (search "'y'" (violation:violation-message (first violations)))))))

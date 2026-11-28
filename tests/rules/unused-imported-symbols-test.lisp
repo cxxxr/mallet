@@ -3,6 +3,9 @@
   (:local-nicknames
    (#:rules #:mallet/rules)
    (#:parser #:mallet/parser)
+   (#:config #:mallet/config)
+   (#:engine #:mallet/engine)
+   (#:fixer #:mallet/fixer)
    (#:violation #:mallet/violation)))
 (in-package #:mallet/tests/rules/unused-imported-symbols)
 
@@ -161,9 +164,28 @@
     (let ((rule (make-instance 'rules:unused-imported-symbols-rule)))
       (ok (eq (rules:rule-severity rule) :warning)))))
 
+(defun fix-code (code)
+  "Lint CODE with unused-imported-symbols, apply the fixes with the fixer and
+return (values fixed-text violation-count)."
+  (with-test-file (tmpfile code)
+    (let* ((config (config:make-config
+                    :rules (list (make-instance 'rules:unused-imported-symbols-rule))))
+           (violations (remove :unused-imported-symbols
+                               (engine:lint-file tmpfile :config config)
+                               :key #'violation:violation-rule :test-not #'eq)))
+      (fixer:apply-fixes-to-file tmpfile violations)
+      (values (uiop:read-file-string tmpfile) (length violations)))))
+
+(defun readable-p (text)
+  "Return T if TEXT reads as a sequence of complete forms."
+  (multiple-value-bind (forms errors) (parser:parse-forms text #p"fixed.lisp")
+    (declare (ignore forms))
+    (null errors)))
+
 (deftest unused-imported-symbols-autofix
-  (testing "Auto-fix makes minimal changes - deletes only the unused symbol line"
-    (with-test-file (tmpfile "(defpackage #:test-package
+  (testing "Auto-fix deletes only the unused symbol line"
+    (multiple-value-bind (result count)
+        (fix-code "(defpackage #:test-package
   (:use #:cl)
   (:import-from #:alexandria
                 #:hash-table-keys
@@ -172,25 +194,16 @@
 (in-package #:test-package)
 (defun config ()
   (hash-table-keys (make-hash-table)))")
-      (let* ((text (uiop:read-file-string tmpfile))
-             (forms (parser:parse-forms text tmpfile))
-             (rule (make-instance 'rules:unused-imported-symbols-rule))
-             (violations (rules:check-form rule (first forms) tmpfile)))
-        ;; Should report 'hash-table-values' as unused
-        (ok (= (length violations) 1))
-
-        ;; Get the fix for the first violation
-        (let* ((fix (rules:make-fix rule text tmpfile (first violations)))
-               (fix-type (violation:violation-fix-type fix)))
-          (ok (not (null fix)))
-
-          ;; Should use either delete-range or replace-form (minimal change)
-          ;; replace-form is used when tidying trailing parens
-          (ok (or (eq fix-type :delete-range) (eq fix-type :replace-form))
-              "Should use minimal deletion strategy")))))
+      (ok (= count 1))
+      (ok (search "(:import-from #:alexandria
+                #:hash-table-keys)
+  (:export #:config))" result)
+          "Should remove the symbol and keep the closing paren")
+      (ok (readable-p result))))
 
   (testing "Auto-fix preserves comments"
-    (with-test-file (tmpfile "(defpackage #:test-package
+    (multiple-value-bind (result count)
+        (fix-code "(defpackage #:test-package
   (:use #:cl)  ; Common Lisp
   (:import-from #:alexandria
                 #:hash-table-keys  ; Used
@@ -199,129 +212,83 @@
 (in-package #:test-package)
 (defun config ()
   (hash-table-keys (make-hash-table)))")
-      (let* ((text (uiop:read-file-string tmpfile))
-             (forms (parser:parse-forms text tmpfile))
-             (rule (make-instance 'rules:unused-imported-symbols-rule))
-             (violations (rules:check-form rule (first forms) tmpfile))
-             (fix (rules:make-fix rule text tmpfile (first violations))))
+      (ok (= count 1))
+      (ok (search "; Common Lisp" result) "Should preserve comment on :use line")
+      (ok (search "; Used" result) "Should preserve comment on remaining symbol")
+      (ok (search "; Public API" result) "Should preserve comment on :export line")
+      (ok (not (search "hash-table-values" result)) "Should remove unused symbol")
+      (ok (readable-p result))))
 
-        (ok (not (null fix)))
-
-        ;; Apply the fix - handle both delete-range and replace-form
-        (let* ((lines (uiop:split-string text :separator '(#\Newline)))
-               (fix-type (violation:violation-fix-type fix))
-               (result
-                (cond
-                  ((eq fix-type :delete-range)
-                   (let* ((start-line (violation:violation-fix-start-line fix))
-                          (start-col (violation:violation-fix-start-column fix))
-                          (end-line (violation:violation-fix-end-line fix))
-                          (end-col (violation:violation-fix-end-column fix))
-                          (line-before (subseq (nth (1- start-line) lines) 0 start-col))
-                          (line-after (when (< end-line (1+ (length lines)))
-                                       (subseq (nth (1- end-line) lines) end-col)))
-                          (new-line (concatenate 'string line-before (or line-after "")))
-                          (new-lines (append (subseq lines 0 (1- start-line))
-                                            (list new-line)
-                                            (subseq lines end-line))))
-                     (format nil "~{~A~^~%~}" new-lines)))
-                  ((eq fix-type :replace-form)
-                   (let* ((start-line (violation:violation-fix-start-line fix))
-                          (end-line (violation:violation-fix-end-line fix))
-                          (replacement (violation:violation-fix-replacement-content fix))
-                          (new-lines (append (subseq lines 0 (1- start-line))
-                                            (list (string-right-trim '(#\Newline) replacement))
-                                            (subseq lines end-line))))
-                     (format nil "~{~A~^~%~}" new-lines)))
-                  (t
-                   (error "Unexpected fix type: ~A" fix-type)))))
-
-          ;; Should preserve comments on other lines
-          (ok (search "; Common Lisp" result)
-              "Should preserve comment on :use line")
-          (ok (search "; Used" result)
-              "Should preserve comment on remaining symbol")
-          (ok (search "; Public API" result)
-              "Should preserve comment on :export line")
-
-          ;; Should not contain the unused symbol
-          (ok (not (search "hash-table-values" result))
-              "Should remove unused symbol")))))
-
-  (testing "Auto-fix removes :import-from clause when last symbol deleted"
-    (with-test-file (tmpfile "(defpackage #:test-package
+  (testing "Auto-fix keeps the :import-from clause when its last symbol is deleted"
+    (multiple-value-bind (result count)
+        (fix-code "(defpackage #:test-package
   (:use #:cl)
   (:import-from #:alexandria
                 #:hash-table-keys)
   (:export #:foo))
 (in-package #:test-package)
 (defun foo () 42)")
-      (let* ((text (uiop:read-file-string tmpfile))
-             (forms (parser:parse-forms text tmpfile))
-             (rule (make-instance 'rules:unused-imported-symbols-rule))
-             (violations (rules:check-form rule (first forms) tmpfile)))
-        ;; Should report one unused symbol
-        (ok (= (length violations) 1))
+      (ok (= count 1))
+      (ok (search "(:import-from #:alexandria)" result)
+          "The clause still declares the dependency")
+      (ok (not (search "hash-table-keys" result)))
+      (ok (search "(:export #:foo))" result))
+      (ok (readable-p result))))
 
-        ;; Apply fix - should remove the entire :import-from clause
-        (let* ((fix (rules:make-fix rule text tmpfile (first violations)))
-               (lines (uiop:split-string text :separator '(#\Newline)))
-               (start-line (violation:violation-fix-start-line fix))
-               (end-line (violation:violation-fix-end-line fix))
-               (new-lines (append (subseq lines 0 (1- start-line))
-                                 (subseq lines end-line)))
-               (result (format nil "~{~A~^~%~}" new-lines)))
-          (ok (not (null fix)))
+  (testing "Auto-fix keeps used symbols and parens of the clause and the defpackage"
+    (multiple-value-bind (result count)
+        (fix-code "(defpackage :p
+  (:use :cl)
+  (:import-from :q #:a #:b
+                #:c)
+  (:import-from :r #:d))
+(in-package :p)
+(defun f () (a))")
+      (ok (= count 3))
+      (ok (equal (string-right-trim '(#\Newline) result) "(defpackage :p
+  (:use :cl)
+  (:import-from :q #:a)
+  (:import-from :r))
+(in-package :p)
+(defun f () (a))"))
+      (ok (readable-p result))))
 
-          ;; The clause should be deleted
-          (ok (not (search ":import-from" result))
-              "Should remove entire :import-from clause")
+  (testing "Auto-fix of symbols at the start of a continuation line does not join tokens"
+    (multiple-value-bind (result count)
+        (fix-code "(defpackage :p
+  (:use :cl)
+  (:import-from :q #:parse #:hunks
+                                   #:line-text
+                #:old-no #:new-no #:additions)
+  (:export #:f))
+(in-package :p)
+(defun f () (list (parse) (hunks) (line-text) (additions)))")
+      (ok (= count 2))
+      (ok (search "#:line-text #:additions)" result)
+          "The remaining symbols stay separated")
+      (ok (not (search "old-no" result)))
+      (ok (not (search "new-no" result)))
+      (ok (readable-p result))))
 
-          ;; Other parts should be preserved
-          (ok (search "(:use #:cl)" result)
-              "Should preserve :use clause")
-          (ok (search "(:export #:foo)" result)
-              "Should preserve :export clause")))))
-
-  (testing "Auto-fix preserves trailing close parens"
-    (with-test-file (tmpfile "(defpackage #:test-package
-  (:use #:cl)
-  (:import-from #:alexandria
-                #:hash-table-keys
-                #:hash-table-values)
-  (:export #:config))
-(in-package #:test-package)
-(defun config ()
-  (hash-table-keys (make-hash-table)))")
-      (let* ((text (uiop:read-file-string tmpfile))
-             (forms (parser:parse-forms text tmpfile))
-             (rule (make-instance 'rules:unused-imported-symbols-rule))
-             (violations (rules:check-form rule (first forms) tmpfile))
-             (fix (rules:make-fix rule text tmpfile (first violations))))
-        ;; Should report 'hash-table-values' as unused
-        (ok (= (length violations) 1))
-        (ok (not (null fix)))
-
-        ;; Apply the fix using replace-form (parens on next line)
-        (let ((lines (uiop:split-string text :separator '(#\Newline)))
-              (fix-type (violation:violation-fix-type fix)))
-          (cond
-            ((eq fix-type :replace-form)
-             (let* ((start-line (violation:violation-fix-start-line fix))
-                    (end-line (violation:violation-fix-end-line fix))
-                    (replacement (violation:violation-fix-replacement-content fix))
-                    (new-lines (append (subseq lines 0 (1- start-line))
-                                      (list (string-right-trim '(#\Newline) replacement))
-                                      (subseq lines end-line)))
-                    (result (format nil "~{~A~^~%~}" new-lines)))
-               ;; Should preserve the closing parens
-               (ok (search "#:hash-table-keys)" result)
-                   "Should preserve closing paren after last symbol")))
-            (t
-             (ok nil "Expected :replace-form fix type")))))))
+  (testing "Auto-fix of symbols after a comment does not comment out code"
+    (multiple-value-bind (result count)
+        (fix-code "(defpackage :p
+  (:use :cl)
+  (:import-from :b #:x #:y #:z
+                #:w ; comment
+                #:v
+                #:u)
+  (:export #:f))
+(in-package :p)
+(defun f () (list (y) (v)))")
+      (ok (= count 4))
+      (ok (search "(:import-from :b #:y ; comment
+                #:v)" result))
+      (ok (readable-p result))))
 
   (testing "Auto-fix handles multiple unused symbols"
-    (with-test-file (tmpfile "(defpackage #:test-package
+    (multiple-value-bind (result count)
+        (fix-code "(defpackage #:test-package
   (:use #:cl)
   (:import-from #:alexandria
                 #:hash-table-keys
@@ -331,14 +298,8 @@
 (in-package #:test-package)
 (defun config ()
   (hash-table-keys (make-hash-table)))")
-      (let* ((text (uiop:read-file-string tmpfile))
-             (forms (parser:parse-forms text tmpfile))
-             (rule (make-instance 'rules:unused-imported-symbols-rule))
-             (violations (rules:check-form rule (first forms) tmpfile)))
-        ;; Should report 2 unused symbols
-        (ok (= (length violations) 2))
-
-        ;; Each should have a fix
-        (ok (every (lambda (v) (rules:make-fix rule text tmpfile v))
-                   violations)
-            "Each violation should have a fix")))))
+      (ok (= count 2))
+      (ok (search "(:import-from #:alexandria
+                #:hash-table-keys)
+  (:export #:config))" result))
+      (ok (readable-p result)))))

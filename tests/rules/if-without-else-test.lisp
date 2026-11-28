@@ -93,3 +93,43 @@
            (violations (rules:check-form rule (first forms) #p"test.lisp")))
       (ok (= (length violations) 1))
       (ok (eq (violation:violation-rule (first violations)) :missing-else)))))
+
+(deftest if-without-else-case-clauses
+  (testing "Valid: CASE clause whose key is the keyword :IF"
+    (let* ((code "(defun branch (node)
+                     (case (car node)
+                       (:if
+                        (print 1)
+                        (print 2))
+                       (t nil)))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:if-without-else-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (null violations))))
+
+  (testing "Valid: CASE clause whose key is the symbol IF"
+    (let* ((code "(defun branch (op)
+                     (ecase op
+                       (if (print 1) (print 2))
+                       ((when unless) (print 3))))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:if-without-else-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (null violations))))
+
+  (testing "Valid: a list headed by :IF in data"
+    (let* ((code "(defun f () (list (list :if 1 2)))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:if-without-else-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (null violations))))
+
+  (testing "Invalid: IF without else inside a CASE clause body and keyform"
+    (let* ((code "(defun branch (node)
+                     (case (if node (car node))
+                       (:if (if node (print 1)))
+                       (t nil)))")
+           (forms (parser:parse-forms code #p"test.lisp"))
+           (rule (make-instance 'rules:if-without-else-rule))
+           (violations (rules:check-form rule (first forms) #p"test.lisp")))
+      (ok (= (length violations) 2)))))

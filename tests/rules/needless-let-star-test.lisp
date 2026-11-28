@@ -103,3 +103,53 @@
            (violations (rules:check-form rule (first forms) #p"test.lisp")))
       (ok (= (length violations) 1))
       (ok (eq (violation:violation-rule (first violations)) :needless-let*)))))
+
+(defun check-code (code)
+  "Return needless-let* violations for the forms of CODE."
+  (let ((rule (make-instance 'rules:needless-let*-rule)))
+    (mapcan (lambda (form) (rules:check-form rule form #p"test.lisp"))
+            (parser:parse-forms code #p"test.lisp"))))
+
+(deftest needless-let-star-special-variables
+  (testing "Binding of an *earmuffed* variable read by a later call is a dependency"
+    (ok (null (check-code "(defun run (options)
+                             (let* ((*options* options)
+                                    (ai (option \"ai\")))
+                               ai))"))))
+
+  (testing "Binding of a locally declared special variable is a dependency"
+    (ok (null (check-code "(defun run (options)
+                             (let* ((opts options)
+                                    (ai (option \"ai\")))
+                               (declare (special opts))
+                               ai))"))))
+
+  (testing "Special binding followed only by constant init forms is still needless"
+    (let ((violations (check-code "(defun run (options)
+                                     (let* ((*options* options)
+                                            (n 1)
+                                            (q 'sym))
+                                       (list n q)))")))
+      (ok (= 1 (length violations)))))
+
+  (testing "Special binding after the calls does not create a dependency"
+    (let ((violations (check-code "(defun run (options)
+                                     (let* ((ai (option \"ai\"))
+                                            (*options* options))
+                                       ai))")))
+      (ok (= 1 (length violations))))))
+
+(deftest needless-let-star-file-special-names
+  (testing "Variables proclaimed special in the file are collected"
+    (let ((names (mallet/rules/forms/variables::collect-special-names
+                  (mapcar #'parser:form-expr
+                          (parser:parse-forms
+                           "(defvar options nil)
+                            (defparameter *p* 1)
+                            (eval-when (:compile-toplevel) (declaim (special host)))
+                            (defun f () (defvar not-toplevel))"
+                           #p"test.lisp")))))
+      (ok (member "options" names :test #'string-equal))
+      (ok (member "*p*" names :test #'string-equal))
+      (ok (member "host" names :test #'string-equal))
+      (ok (not (member "not-toplevel" names :test #'string-equal))))))
