@@ -77,6 +77,24 @@
              (forms (parser:parse-forms text tmpfile))
              (rule (make-instance 'rules:unused-local-nicknames-rule))
              (violations (rules:check-form rule (first forms) tmpfile)))
+        (ok (null violations)))))
+
+  (testing "Valid: nicknames written as keywords are used"
+    (with-test-file (tmpfile "(defpackage :test-package
+                                 (:use :cl)
+                                 (:local-nicknames
+                                  (:a :alexandria)
+                                  (:p :parser))
+                                 (:export #:foo))
+                               (in-package :test-package)
+                               (defun foo (x)
+                                 (a:if-let ((y (+ x 1)))
+                                   (p:parse y)
+                                   0))")
+      (let* ((text (uiop:read-file-string tmpfile))
+             (forms (parser:parse-forms text tmpfile))
+             (rule (make-instance 'rules:unused-local-nicknames-rule))
+             (violations (rules:check-form rule (first forms) tmpfile)))
         (ok (null violations))))))
 
 (deftest unused-local-nicknames-invalid
@@ -101,6 +119,25 @@
         (ok (eq (violation:violation-rule (first violations)) :unused-local-nicknames))
         (ok (search "Local nickname 'p'" (violation:violation-message (first violations))))
         (ok (search "parser" (violation:violation-message (first violations)))))))
+
+  (testing "Invalid: unused local nickname written as a keyword"
+    (with-test-file (tmpfile "(defpackage :test-package
+                                 (:use :cl)
+                                 (:local-nicknames
+                                  (:a :alexandria)
+                                  (:p :parser))
+                                 (:export #:foo))
+                               (in-package :test-package)
+                               (defun foo (x)
+                                 (a:if-let ((y (+ x 1)))
+                                   y
+                                   0))")
+      (let* ((text (uiop:read-file-string tmpfile))
+             (forms (parser:parse-forms text tmpfile))
+             (rule (make-instance 'rules:unused-local-nicknames-rule))
+             (violations (rules:check-form rule (first forms) tmpfile)))
+        (ok (= (length violations) 1))
+        (ok (search "Local nickname ':p'" (violation:violation-message (first violations)))))))
 
   (testing "Invalid: multiple unused local nicknames"
     (with-test-file (tmpfile "(defpackage #:test-package

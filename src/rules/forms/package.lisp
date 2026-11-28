@@ -758,9 +758,11 @@ Returns list of symbol names."
 
 (defun find-nickname-references (forms nickname)
   "Find references to a nickname in forms.
-Looks for 'nickname:*' patterns.
+Looks for 'nickname:*' patterns.  NICKNAME is the designator as written in
+the :local-nicknames clause: #:a, :a or a all name the nickname A.
 Returns list of strings where nickname was found."
-  (let ((references '()))
+  (let ((references '())
+        (nickname (base:symbol-name-from-string nickname)))
     (dolist (form forms)
       (base:traverse-expr (parser:form-expr form)
                           (lambda (expr)
