@@ -8,6 +8,7 @@
            #:exported-symbol-p
            #:clear-package-export-cache
            #:test-package-p
+           #:package-symbol-referenced-p
            #:find-project-root-for-file))
 (in-package #:mallet/rules/forms/package-exports)
 
@@ -117,45 +118,81 @@ Tries rg, then grep, then UIOP directory traversal as fallback."
         (collect-lisp-files-with-grep root)
         (collect-lisp-files-with-uiop root))))
 
-;;; Build the exports index for a project
+;;; Build the project index
+
+(defun in-package-name (expr)
+  "Return the normalized package name of an (in-package NAME) EXPR, or NIL."
+  (when (and (consp expr)
+             (stringp (first expr))
+             (utils:form-head-matches-p (first expr) "IN-PACKAGE")
+             (consp (rest expr)))
+    (normalize-name (second expr))))
+
+(defun index-defpackage (expr index test-packages)
+  "Record the exports and the test-framework use of the defpackage EXPR."
+  (let ((pkg-name (extract-package-name expr)))
+    (when pkg-name
+      (let ((sym-set (or (gethash pkg-name index)
+                         (setf (gethash pkg-name index)
+                               (make-hash-table :test 'equal)))))
+        (dolist (sym (extract-export-symbol-names expr))
+          (setf (gethash sym sym-set) t)))
+      (when (base:defpackage-uses-test-framework-p (cddr expr))
+        (setf (gethash pkg-name test-packages) t)))))
+
+(defun index-symbol-names (expr names)
+  "Record in the hash-table NAMES every symbol name written in EXPR,
+normalized (package prefix stripped, UPPERCASE)."
+  (base:traverse-expr expr
+                      (lambda (e)
+                        (when (stringp e)
+                          (setf (gethash (normalize-name e) names) t)))))
 
 (defun build-exports-index (project-root)
-  "Scan all .lisp files under PROJECT-ROOT and return a cons
-  (exports-index . test-packages) where each is a hash-table keyed by
-  UPPERCASE package-name strings."
+  "Scan all .lisp files under PROJECT-ROOT and return a list
+  (exports-index test-packages references-index) of hash-tables keyed by
+  UPPERCASE package-name strings.
+REFERENCES-INDEX maps a package name to the set of symbol names (package prefix
+stripped, UPPERCASE) written in the forms read in that package: the forms that
+follow an (in-package NAME) form, up to the next in-package form of their file."
   (let ((index (make-hash-table :test 'equal))
         (test-packages (make-hash-table :test 'equal))
+        (references (make-hash-table :test 'equal))
         (files (collect-lisp-files project-root)))
     (dolist (file files)
       (let ((text (handler-case (uiop:read-file-string file)
                     (error () nil))))
         (when text
           (let ((forms (handler-case (parser:parse-forms text file)
-                         (error () nil))))
-            (when forms
-              (dolist (form forms)
-                (let ((expr (parser:form-expr form)))
-                  (when (defpackage-or-define-package-p expr)
-                    (let ((pkg-name (extract-package-name expr)))
-                      (when pkg-name
-                        (let ((symbols (extract-export-symbol-names expr))
-                              (sym-set (or (gethash pkg-name index)
-                                           (setf (gethash pkg-name index)
-                                                 (make-hash-table :test 'equal)))))
-                          (dolist (sym symbols)
-                            (setf (gethash sym sym-set) t)))
-                        (when (base:defpackage-uses-test-framework-p (cddr expr))
-                          (setf (gethash pkg-name test-packages) t))))))))))))
-    (cons index test-packages)))
+                         (error () nil)))
+                ;; Symbol-name set of the package the file is in, once it
+                ;; has entered one with in-package
+                (current-names nil))
+            (dolist (form forms)
+              (let* ((expr (parser:form-expr form))
+                     (in-package (in-package-name expr)))
+                (cond
+                  (in-package
+                   (setf current-names
+                         (or (gethash in-package references)
+                             (setf (gethash in-package references)
+                                   (make-hash-table :test 'equal)))))
+                  (t
+                   (when (defpackage-or-define-package-p expr)
+                     (index-defpackage expr index test-packages))
+                   (when current-names
+                     (index-symbol-names expr current-names))))))))))
+    (list index test-packages references)))
 
 ;;; Cache
 
 (defvar *export-cache* (make-hash-table :test 'equal)
-  "Cache mapping project-root namestring to a cons (exports-index . test-packages).")
+  "Cache mapping project-root namestring to a list
+(exports-index test-packages references-index).")
 
 (defun get-project-data (project-root)
-  "Return the cached cons (exports-index . test-packages) for PROJECT-ROOT,
-building and caching it if necessary."
+  "Return the cached list (exports-index test-packages references-index) for
+PROJECT-ROOT, building and caching it if necessary."
   (let ((key (namestring (uiop:ensure-directory-pathname project-root))))
     (or (gethash key *export-cache*)
         (setf (gethash key *export-cache*)
@@ -163,7 +200,7 @@ building and caching it if necessary."
 
 (defun get-exports-index (project-root)
   "Return the export index hash-table for PROJECT-ROOT."
-  (car (get-project-data project-root)))
+  (first (get-project-data project-root)))
 
 (defun clear-package-export-cache ()
   "Clear the project export cache. Call this between test cases or after file changes."
@@ -176,7 +213,7 @@ building and caching it if necessary."
 A package is considered a test package if its defpackage uses a known test framework.
 Comparison is case-insensitive. Results are cached per project-root."
   (let* ((data (get-project-data project-root))
-         (test-packages (cdr data))
+         (test-packages (second data))
          (pkg-key (string-upcase (utils:symbol-name-from-string
                                    (if (stringp package-name)
                                        package-name
@@ -198,6 +235,18 @@ Results are cached per project-root; call CLEAR-PACKAGE-EXPORT-CACHE to invalida
                                        (string symbol-name)))))
          (sym-set (gethash pkg-key index)))
     (and sym-set (gethash sym-key sym-set) t)))
+
+(defun package-symbol-referenced-p (project-root package-name symbol-name)
+  "Return T if a .lisp file in the project at PROJECT-ROOT writes SYMBOL-NAME
+in code read in PACKAGE-NAME (after an in-package form for that package).
+The package prefix of written symbols is ignored, as in the same-file check of
+unused-imported-symbols.  All comparisons are case-insensitive.
+Results are cached per project-root; call CLEAR-PACKAGE-EXPORT-CACHE to invalidate."
+  (let* ((index (third (get-project-data project-root)))
+         (names (gethash (normalize-name (string package-name)) index)))
+    (and names
+         (gethash (normalize-name (string symbol-name)) names)
+         t)))
 
 ;;; Project root detection
 

@@ -3,7 +3,8 @@
   (:local-nicknames
    (#:base #:mallet/rules/base)
    (#:violation #:mallet/violation)
-   (#:parser #:mallet/parser))
+   (#:parser #:mallet/parser)
+   (#:pkg-exports #:mallet/rules/forms/package-exports))
   (:export #:interned-package-symbol-rule
            #:unused-local-nicknames-rule
            #:unused-imported-symbols-rule
@@ -456,7 +457,19 @@ Preserves comments, formatting, and structural close parens."
    :type :form)
   (:documentation "Rule to detect imported symbols that are never used.
 Flags symbols declared in :import-from that are neither referenced in the
-package's code nor re-exported via :export."))
+package's code nor re-exported via :export.  The package's code is the code
+after its in-package form in the defpackage's file and, in every .lisp file of
+the project, the code after an in-package form for the package."))
+
+(defun imported-symbol-needed-p (symbol code-forms exports project-root package-name)
+  "Return true if the imported SYMBOL is referenced in CODE-FORMS, re-exported
+\(member of EXPORTS), or referenced by a .lisp file of the project at
+PROJECT-ROOT in code read in PACKAGE-NAME (after an in-package form for it):
+a package defined in one file is often entered by other files (issue #13)."
+  (or (find-symbol-references code-forms symbol)
+      (member symbol exports :test #'string-equal)
+      (and project-root
+           (pkg-exports:package-symbol-referenced-p project-root package-name symbol))))
 
 (defmethod base:check-form ((rule unused-imported-symbols-rule) form file)
   "Check for unused imported symbols in defpackage/define-package forms."
@@ -489,19 +502,20 @@ package's code nor re-exported via :export."))
 
         ;; Only check if there's actual code after in-package (not a package-only file)
         (when code-forms
-          (let ((imports (extract-imported-symbols-with-exprs (parser:form-expr defpkg-form)))
-                (exports (extract-exports (parser:form-expr defpkg-form)))
-                (violations '()))
+          (let* ((imports (extract-imported-symbols-with-exprs (parser:form-expr defpkg-form)))
+                 (exports (extract-exports (parser:form-expr defpkg-form)))
+                 (package-name (second (parser:form-expr defpkg-form)))
+                 (project-root (when (stringp package-name)
+                                 (pkg-exports:find-project-root-for-file file)))
+                 (violations '()))
             (dolist (import imports)
               (let ((pkg (first import))
                     (symbols (second import)))
                 (dolist (sym-data symbols)
-                  (let* ((sym (first sym-data))
-                         (sym-expr (second sym-data))
-                         (refs (find-symbol-references code-forms sym))
-                         (exported-p (member sym exports :test #'string-equal)))
-                    ;; Only report if not used AND not re-exported
-                    (when (and (zerop (length refs)) (not exported-p))
+                  (let ((sym (first sym-data))
+                        (sym-expr (second sym-data)))
+                    (unless (imported-symbol-needed-p sym code-forms exports
+                                                      project-root package-name)
                       (multiple-value-bind (line column)
                           (if (and position-map sym-expr)
                               (parser:find-position sym-expr position-map
