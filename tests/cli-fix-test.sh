@@ -40,7 +40,7 @@ test_name() {
 # Test 1: --fix fixes trailing whitespace
 test_name "trailing-whitespace auto-fix"
 cp "$FIXTURES_DIR/trailing-whitespace.lisp" "$TEMP_DIR/test1.lisp"
-$MALLET --all --fix "$TEMP_DIR/test1.lisp" > /dev/null 2>&1
+$MALLET --all --fix "$TEMP_DIR/test1.lisp" > /dev/null 2>&1 || true
 if diff -q "$TEMP_DIR/test1.lisp" "$FIXTURES_DIR/trailing-whitespace.expected" > /dev/null; then
     pass "Trailing whitespace fixed correctly"
 else
@@ -54,7 +54,7 @@ fi
 # Test 2: --fix fixes missing final newline
 test_name "final-newline auto-fix"
 cp "$FIXTURES_DIR/final-newline.lisp" "$TEMP_DIR/test2.lisp"
-$MALLET --fix "$TEMP_DIR/test2.lisp" > /dev/null 2>&1
+$MALLET --fix "$TEMP_DIR/test2.lisp" > /dev/null 2>&1 || true
 if diff -q "$TEMP_DIR/test2.lisp" "$FIXTURES_DIR/final-newline.expected" > /dev/null; then
     pass "Final newline fixed correctly"
 else
@@ -68,7 +68,7 @@ fi
 # Test 3: --fix fixes consecutive blank lines
 test_name "consecutive-blank-lines auto-fix"
 cp "$FIXTURES_DIR/consecutive-blank-lines.lisp" "$TEMP_DIR/test3.lisp"
-$MALLET --all --fix "$TEMP_DIR/test3.lisp" > /dev/null 2>&1
+$MALLET --all --fix "$TEMP_DIR/test3.lisp" > /dev/null 2>&1 || true
 if diff -q "$TEMP_DIR/test3.lisp" "$FIXTURES_DIR/consecutive-blank-lines.expected" > /dev/null; then
     pass "Consecutive blank lines fixed correctly"
 else
@@ -82,7 +82,7 @@ fi
 # Test 4: --fix fixes multiple violations in one file
 test_name "multiple violations auto-fix"
 cp "$FIXTURES_DIR/mixed-violations.lisp" "$TEMP_DIR/test4.lisp"
-$MALLET --all --fix "$TEMP_DIR/test4.lisp" > /dev/null 2>&1
+$MALLET --all --fix "$TEMP_DIR/test4.lisp" > /dev/null 2>&1 || true
 if diff -q "$TEMP_DIR/test4.lisp" "$FIXTURES_DIR/mixed-violations.expected" > /dev/null; then
     pass "Multiple violations fixed correctly"
 else
@@ -97,7 +97,7 @@ fi
 test_name "--fix-dry-run doesn't modify files"
 cp "$FIXTURES_DIR/final-newline.lisp" "$TEMP_DIR/test5.lisp"
 cp "$TEMP_DIR/test5.lisp" "$TEMP_DIR/test5-original.lisp"
-$MALLET --fix-dry-run "$TEMP_DIR/test5.lisp" > /dev/null 2>&1
+$MALLET --fix-dry-run "$TEMP_DIR/test5.lisp" > /dev/null 2>&1 || true
 if diff -q "$TEMP_DIR/test5.lisp" "$TEMP_DIR/test5-original.lisp" > /dev/null; then
     pass "File not modified in dry-run mode"
 else
