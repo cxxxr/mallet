@@ -20,6 +20,7 @@
            #:disable-rule
            #:symbol-name-from-string
            #:symbol-matches-p
+           #:cl-symbol-matches-p
            #:body-docstring
            #:keyword-symbol-string-p
            #:keyword-matches-p
@@ -137,6 +138,24 @@ name (\":DOCUMENTATION\")."
 (case-insensitive), e.g. (keyword-matches-p \":documentation\" \"DOCUMENTATION\")."
   (and (keyword-symbol-string-p str)
        (string-equal str name :start1 1)))
+
+(defparameter *cl-symbol-package-prefixes*
+  '("CL" "COMMON-LISP" "CURRENT" "CL-USER" "COMMON-LISP-USER")
+  "Package prefixes under which a parser symbol string denotes a COMMON-LISP symbol.
+CURRENT is the parser's marker for an unqualified symbol, which is assumed to be
+inherited from COMMON-LISP (the file's package is assumed to use CL).  CL-USER
+uses CL, so CL-USER:EVAL is CL:EVAL.")
+
+(defun cl-symbol-matches-p (str name)
+  "Return T if parser symbol string STR names the COMMON-LISP symbol NAME.
+
+Like SYMBOL-MATCHES-P, but also requires the package prefix to resolve to
+COMMON-LISP: an unqualified symbol (\"CURRENT:eval\") or one qualified with
+CL / COMMON-LISP / CL-USER matches, while a symbol from any other package
+(\"js:eval\", \"foo:eval\", a local nickname) does not."
+  (and (symbol-matches-p str name)
+       (let ((pkg (subseq str 0 (position #\: str))))
+         (and (member pkg *cl-symbol-package-prefixes* :test #'string-equal) t))))
 
 (defun keyword-symbol-string-p (str)
   "Return T if STR represents a keyword symbol (starts with colon, e.g. \":let*\").

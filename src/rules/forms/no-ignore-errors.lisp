@@ -22,9 +22,10 @@
 Use handler-case with specific condition types instead."))
 
 (defun form-head-name-p (head name)
-  "Check if HEAD (a string symbol or interned CL symbol) matches NAME (case-insensitive)."
+  "Check if HEAD (a string symbol or interned CL symbol) names the COMMON-LISP symbol NAME.
+A same-named symbol from another package (e.g. foo:ignore-errors) does not match."
   (typecase head
-    (string (base:symbol-matches-p head name))
+    (string (base:cl-symbol-matches-p head name))
     (symbol (string-equal (symbol-name head) name))
     (otherwise nil)))
 

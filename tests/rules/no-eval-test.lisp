@@ -69,7 +69,7 @@
       (ok (eq (violation:violation-rule (first violations)) :no-eval))))
 
   (testing "(funcall eval expr) -- bare symbol reference"
-    ;; eval-symbol-p handles this via the first `or' clause (base:symbol-matches-p),
+    ;; eval-symbol-p handles this via the first `or' clause (base:cl-symbol-matches-p),
     ;; matching the string symbol produced by the Eclector parse-result client.
     (let ((violations (check-eval "(funcall eval '(print 1))")))
       (ok (= (length violations) 1))
@@ -87,3 +87,30 @@
     (let ((violations (check-eval "(apply 'eval '((print 1)))")))
       (ok (= (length violations) 1))
       (ok (eq (violation:violation-rule (first violations)) :no-eval)))))
+
+;;; Package resolution (issue #14): only symbols resolving to CL:EVAL count
+
+(deftest eval-usage-package-qualified
+  (testing "cl:eval, common-lisp:eval and cl-user::eval are flagged"
+    (ok (= (length (check-eval "(cl:eval x)")) 1))
+    (ok (= (length (check-eval "(common-lisp:eval x)")) 1))
+    (ok (= (length (check-eval "(cl-user::eval x)")) 1))
+    (ok (= (length (check-eval "(funcall #'cl:eval x)")) 1))
+    (ok (= (length (check-eval "(apply 'common-lisp:eval x)")) 1)))
+
+  (testing "EVAL from another package is not flagged"
+    (ok (null (check-eval "(js:eval \"1 + 1\")")))
+    (ok (null (check-eval "(foo::eval x)")))
+    (ok (null (check-eval "(funcall #'js:eval x)")))
+    (ok (null (check-eval "(funcall 'js:eval x)")))
+    (ok (null (check-eval "(funcall js:eval x)")))
+    (ok (null (check-eval "(apply #'js:eval x)"))))
+
+  (testing "Issue #14: eval qualified with a local nickname is not flagged"
+    (ok (null (check-eval "(defpackage :foo (:use :cl) (:local-nicknames (:js :foo.js)))
+(in-package :foo)
+(defun gfx () (js:eval \"1 + 1\"))"))))
+
+  (testing "funcall/apply from another package are not treated as CL's"
+    (ok (null (check-eval "(js:funcall #'eval x)")))
+    (ok (null (check-eval "(js:apply #'eval x)")))))
