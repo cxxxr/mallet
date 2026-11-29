@@ -6,16 +6,40 @@
    (#:config #:mallet/config)
    (#:engine #:mallet/engine)
    (#:fixer #:mallet/fixer)
-   (#:violation #:mallet/violation)))
+   (#:violation #:mallet/violation)
+   (#:pkg-exports #:mallet/rules/forms/package-exports)))
 (in-package #:mallet/tests/rules/unused-imported-symbols)
 
+(defun write-project-file (dir name content)
+  "Write CONTENT to the file NAME under DIR and return its pathname."
+  (let ((path (merge-pathnames name dir)))
+    (ensure-directories-exist path)
+    (with-open-file (out path :direction :output :if-exists :supersede)
+      (write-string content out))
+    path))
+
+(defun call-with-test-project (files function)
+  "Call FUNCTION with the pathnames of FILES, a list of (name content), written
+in a fresh temporary project directory (marked as a project root by .git/, so
+that the cross-file index scans only these files).  The directory and the
+project caches are removed afterwards."
+  (let ((dir (uiop:ensure-directory-pathname
+              (merge-pathnames (format nil "mallet-unused-imports-~36R/" (random (expt 36 8)))
+                               (uiop:temporary-directory)))))
+    (ensure-directories-exist (merge-pathnames ".git/" dir))
+    (pkg-exports:clear-package-export-cache)
+    (unwind-protect
+         (apply function
+                (mapcar (lambda (file) (write-project-file dir (first file) (second file)))
+                        files))
+      (pkg-exports:clear-package-export-cache)
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
 (defmacro with-test-file ((tmpfile-var code) &body body)
-  "Helper macro to create temporary file with CODE and clean up after."
-  `(uiop:with-temporary-file (:stream stream :pathname ,tmpfile-var
-                              :type "lisp" :keep t)
-     (write-string ,code stream)
-     (finish-output stream)
-     ,@body))
+  "Run BODY with TMPFILE-VAR bound to a file containing CODE, alone in a fresh
+temporary project."
+  `(call-with-test-project (list (list "test.lisp" ,code))
+                           (lambda (,tmpfile-var) ,@body)))
 
 (deftest unused-imported-symbols-valid
   (testing "Valid: all imported symbols are used"
@@ -74,6 +98,22 @@
                                  (:export #:foo))
                                (in-package #:test-package)
                                (defun foo () 42)")
+      (let* ((text (uiop:read-file-string tmpfile))
+             (forms (parser:parse-forms text tmpfile))
+             (rule (make-instance 'rules:unused-imported-symbols-rule))
+             (violations (rules:check-form rule (first forms) tmpfile)))
+        (ok (null violations)))))
+
+  (testing "Valid: imported symbol used only under #-feature (issue #12)"
+    (with-test-file (tmpfile "(defpackage #:test-package
+                                 (:use #:cl)
+                                 (:import-from #:alexandria
+                                  #:ensure-list
+                                  #:flatten))
+                               (in-package #:test-package)
+                               (defun baz (x) (flatten x))
+                               #-clysm
+                               (defun bar (x) (ensure-list x))")
       (let* ((text (uiop:read-file-string tmpfile))
              (forms (parser:parse-forms text tmpfile))
              (rule (make-instance 'rules:unused-imported-symbols-rule))
@@ -331,3 +371,104 @@ apply the fixes with the fixer and return
                 #:hash-table-keys)
   (:export #:config))" result))
       (ok (readable-p result)))))
+
+;;; Cross-file use (issue #13): the package is defined in one file and its
+;;; code is also in other files of the project, which enter it with in-package.
+
+(defparameter *cross-file-defpackage*
+  "(defpackage #:test-package
+  (:use #:cl)
+  (:import-from #:alexandria
+                #:ensure-list
+                #:flatten))
+(in-package #:test-package)
+(defun baz (x) (flatten x))
+")
+
+(defun unused-import-messages (file)
+  "Lint FILE with unused-imported-symbols only; return the violation messages."
+  (mapcar #'violation:violation-message
+          (engine:lint-file file
+                            :config (config:make-config
+                                     :rules (list (make-instance
+                                                   'rules:unused-imported-symbols-rule))))))
+
+(deftest unused-imported-symbols-cross-file
+  (testing "Valid: symbol used only by another file in the package"
+    (call-with-test-project
+     (list (list "pkg.lisp" *cross-file-defpackage*)
+           (list "use.lisp" "(in-package #:test-package)
+(defun bar (x) (ensure-list x))
+"))
+     (lambda (pkg use)
+       (declare (ignore use))
+       (ok (null (unused-import-messages pkg))))))
+
+  (testing "Valid: the other file is in a subdirectory and names the package with a string"
+    (call-with-test-project
+     (list (list "pkg.lisp" *cross-file-defpackage*)
+           (list "src/use.lisp" "(in-package \"TEST-PACKAGE\")
+(defun bar (x) (ensure-list x))
+"))
+     (lambda (pkg use)
+       (declare (ignore use))
+       (ok (null (unused-import-messages pkg))))))
+
+  (testing "Invalid: the other file uses the symbol in another package"
+    (call-with-test-project
+     (list (list "pkg.lisp" *cross-file-defpackage*)
+           (list "use.lisp" "(in-package #:other-package)
+(defun bar (x) (ensure-list x))
+"))
+     (lambda (pkg use)
+       (declare (ignore use))
+       (let ((messages (unused-import-messages pkg)))
+         (ok (= 1 (length messages)))
+         (ok (search "ensure-list" (first messages)))))))
+
+  (testing "Invalid: the symbol is used after the file leaves the package"
+    (call-with-test-project
+     (list (list "pkg.lisp" *cross-file-defpackage*)
+           (list "use.lisp" "(in-package #:test-package)
+(defun bar (x) x)
+(in-package #:other-package)
+(defun qux (x) (ensure-list x))
+"))
+     (lambda (pkg use)
+       (declare (ignore use))
+       (ok (= 1 (length (unused-import-messages pkg)))))))
+
+  (testing "Invalid: no file of the project uses the symbol"
+    (call-with-test-project
+     (list (list "pkg.lisp" *cross-file-defpackage*)
+           (list "use.lisp" "(in-package #:test-package)
+(defun bar (x) (list x))
+"))
+     (lambda (pkg use)
+       (declare (ignore use))
+       (ok (= 1 (length (unused-import-messages pkg)))))))
+
+  (testing "Auto-fix keeps a symbol used only by another file"
+    (call-with-test-project
+     (list (list "pkg.lisp" "(defpackage #:test-package
+  (:use #:cl)
+  (:import-from #:alexandria
+                #:ensure-list
+                #:flatten
+                #:iota))
+(in-package #:test-package)
+(defun baz (x) (flatten x))
+")
+           (list "use.lisp" "(in-package #:test-package)
+(defun bar (x) (ensure-list x))
+"))
+     (lambda (pkg use)
+       (declare (ignore use))
+       (let* ((config (config:make-config
+                       :rules (list (make-instance 'rules:unused-imported-symbols-rule))))
+              (violations (engine:lint-file pkg :config config)))
+         (fixer:apply-fixes-to-file pkg (remove-if-not #'violation:violation-fix violations))
+         (let ((result (uiop:read-file-string pkg)))
+           (ok (search "#:ensure-list" result) "Used by use.lisp: kept")
+           (ok (search "#:flatten" result) "Used by pkg.lisp: kept")
+           (ok (not (search "iota" result)) "Unused: removed")))))))

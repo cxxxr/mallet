@@ -36,18 +36,19 @@ from reader macros: FUNCTION (from #') and QUOTE (from ')."
   "Return true if EXPR refers to the EVAL function (symbol or function object).
 Handles:
   - bare symbol: (funcall eval ...) where eval is a string symbol from the parser
-    client -- caught by the first `or' clause via `base:symbol-matches-p'.
+    client -- caught by the first `or' clause via `base:cl-symbol-matches-p'.
+Only a symbol that resolves to CL:EVAL matches; js:eval, foo:eval etc. do not.
   - #'eval -> (FUNCTION string-eval)  where FUNCTION is interned CL symbol
   - 'eval  -> (QUOTE string-eval)     where QUOTE is interned CL symbol"
-  (or (base:symbol-matches-p expr "EVAL")
+  (or (base:cl-symbol-matches-p expr "EVAL")
       ;; #'eval -> (FUNCTION "CURRENT:eval") where FUNCTION is a real CL symbol
       (and (consp expr)
            (form-head-name-p (first expr) "FUNCTION")
-           (base:symbol-matches-p (second expr) "EVAL"))
+           (base:cl-symbol-matches-p (second expr) "EVAL"))
       ;; 'eval -> (QUOTE "CURRENT:eval") where QUOTE is a real CL symbol
       (and (consp expr)
            (form-head-name-p (first expr) "QUOTE")
-           (base:symbol-matches-p (second expr) "EVAL"))))
+           (base:cl-symbol-matches-p (second expr) "EVAL"))))
 
 (defmethod base:check-form ((rule no-eval-rule) form file)
   "Check for runtime uses of cl:eval."
@@ -88,13 +89,13 @@ Suppressions are handled automatically by the :around method."
                    (let ((head (first current-expr))
                          (rest-args (rest current-expr)))
                      ;; Direct (eval ...) call
-                     (when (and (base:symbol-matches-p head "EVAL")
+                     (when (and (base:cl-symbol-matches-p head "EVAL")
                                 (base:should-create-violation-p rule))
                        (push (make-eval-violation actual-line actual-column "cl:eval")
                              violations))
 
                      ;; (funcall #'eval ...) or (funcall 'eval ...)
-                     (when (and (base:symbol-matches-p head "FUNCALL")
+                     (when (and (base:cl-symbol-matches-p head "FUNCALL")
                                 (consp rest-args)
                                 (eval-symbol-p (first rest-args))
                                 (base:should-create-violation-p rule))
@@ -102,7 +103,7 @@ Suppressions are handled automatically by the :around method."
                              violations))
 
                      ;; (apply #'eval ...) or (apply 'eval ...)
-                     (when (and (base:symbol-matches-p head "APPLY")
+                     (when (and (base:cl-symbol-matches-p head "APPLY")
                                 (consp rest-args)
                                 (eval-symbol-p (first rest-args))
                                 (base:should-create-violation-p rule))

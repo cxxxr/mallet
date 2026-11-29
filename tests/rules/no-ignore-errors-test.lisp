@@ -91,3 +91,14 @@
   (testing ":no-ignore-errors rule has :practice category"
     (let ((rule (rules:make-rule :no-ignore-errors)))
       (ok (eq :practice (rules:rule-category rule))))))
+
+;;; Package resolution: only symbols resolving to CL:IGNORE-ERRORS count
+
+(deftest ignore-errors-package-qualified
+  (testing "cl:ignore-errors is flagged"
+    (ok (= (length (check-ignore-errors "(cl:ignore-errors (foo))")) 1))
+    (ok (= (length (check-ignore-errors "(common-lisp:ignore-errors (foo))")) 1)))
+
+  (testing "IGNORE-ERRORS from another package is not flagged"
+    (ok (null (check-ignore-errors "(my-utils:ignore-errors (foo))")))
+    (ok (null (check-ignore-errors "(u::ignore-errors (foo))")))))
