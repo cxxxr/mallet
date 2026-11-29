@@ -28,6 +28,7 @@
            #:check-text
            #:check-tokens
            #:check-form
+           #:*file-forms*
            #:check-form-recursive
            #:make-fix
            #:traverse-expr
@@ -195,6 +196,12 @@ Returns a list of VIOLATION objects."))
 (defgeneric check-form (rule form file)
   (:documentation "Check FORM from FILE using RULE.
 Returns a list of VIOLATION objects."))
+
+(defvar *file-forms* nil
+  "The top-level forms (PARSER:FORM objects) of the file whose forms are being
+checked, in order, or NIL when they are not known.  Bound by the engine around
+its CHECK-FORM calls, for a rule whose check of one form depends on the rest
+of the file (a macro defined at top level, say).")
 
 ;;; Generic function for fix generation
 

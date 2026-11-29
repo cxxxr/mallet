@@ -2228,3 +2228,64 @@
   (testing "Valid: an FLET under a depth-1 unquote of a nested backquote is not checked"
     (ok (null (unused-names "(defun f () `(a `(b ,(flet ((unused () 1)) 2))))"
                             'rules:unused-local-functions-rule)))))
+
+(defun unused-names-in-file (code &optional (rule-class 'rules:unused-variables-rule))
+  "Return the messages of the violations of RULE-CLASS for the last form of
+CODE, checked as the engine does, with the forms of CODE as the file's forms."
+  (let* ((forms (parser:parse-forms code #p"test.lisp"))
+         (rule (make-instance rule-class))
+         (rules:*file-forms* forms))
+    (mapcar #'violation:violation-message
+            (rules:check-form rule (car (last forms)) #p"test.lisp"))))
+
+(deftest file-macro-references
+  (testing "Valid: parameter read by the template of a macro defined in the file"
+    (ok (null (unused-names-in-file "(defmacro def-method (name)
+  `(define-method proto ,name))
+(defun init (proto)
+  (def-method \"indexOf\"))"))))
+
+  (testing "Valid: the macro is defined in a PROGN or an EVAL-WHEN"
+    (ok (null (unused-names-in-file "(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defmacro def-method (name) `(define-method proto ,name)))
+(defun init (proto) (def-method \"a\"))")))
+    (ok (null (unused-names-in-file "(progn (defmacro def-method (name) `(define-method proto ,name)))
+(defun init (proto) (def-method \"a\"))"))))
+
+  (testing "Valid: the template uses another macro of the file that reads the variable"
+    (ok (null (unused-names-in-file "(defmacro inner () `(print proto))
+(defmacro outer () `(progn (inner)))
+(defun init (proto) (outer))"))))
+
+  (testing "Valid: a quoted constant that the expander puts into its expansion"
+    (ok (null (unused-names-in-file "(defmacro def-method (name) (list 'define-method 'proto name))
+(defun init (proto) (def-method \"a\"))"))))
+
+  (testing "Valid: a template within a nested backquote, at depth 2"
+    (ok (null (unused-names-in-file "(defmacro def-methods () `(macrolet ((m () `(print proto))) (m)))
+(defun init (proto) (def-methods))"))))
+
+  (testing "Invalid: the name is used only by the expander, not in the template"
+    (let ((messages (unused-names-in-file "(defmacro def-method (name)
+  (let ((proto (string-upcase name))) `(define-method ,proto)))
+(defun init (proto) (def-method \"a\"))")))
+      (ok (= 1 (length messages)))
+      (ok (search "'proto'" (first messages)))))
+
+  (testing "Invalid: the name is a parameter of the macro, unquoted in the template"
+    (let ((messages (unused-names-in-file "(defmacro def-method (proto) `(define-method ,proto))
+(defun init (proto) (def-method 1))")))
+      (ok (= 1 (length messages)))
+      (ok (search "'proto'" (first messages)))))
+
+  (testing "Invalid: the macro is not used in the scope of the variable"
+    (let ((messages (unused-names-in-file "(defmacro def-method (name) `(define-method proto ,name))
+(defun init (proto) (print 1))")))
+      (ok (= 1 (length messages)))
+      (ok (search "'proto'" (first messages)))))
+
+  (testing "Invalid: a local macro of the same name shadows the global one"
+    (let ((messages (unused-names-in-file "(defmacro m () `(print proto))
+(defun init (proto) (macrolet ((m () 1)) (m)))")))
+      (ok (= 1 (length messages)))
+      (ok (search "'proto'" (first messages))))))

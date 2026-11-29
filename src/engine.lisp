@@ -521,6 +521,7 @@ If ignored-p is T, the file was ignored and violations will be NIL."
                 violations))
 
         (let ((*suppression-state* (suppression:make-suppression-state))
+              (rules:*file-forms* forms)
               ;; Comment directive integration — use the already-parsed directives
               (pending-directives all-directives)
               ;; :suppress records: list of (id line rules reason). Not in registered-suppressions.
