@@ -97,10 +97,10 @@
   ;; (~5x smaller). The :before method on program-op still runs and sets
   ;; *image-entry-point* from :entry-point above.
   :perform (program-op (op c)
-            (uiop:dump-image (asdf:output-file op c)
-                             :executable t
-                             #+sb-core-compression :compression
-                             #+sb-core-compression t)))
+            (dump-image (output-file op c)
+                        :executable t
+                        #+sb-core-compression :compression
+                        #+sb-core-compression t)))
 
 (defsystem "mallet/tests"
   :depends-on ("mallet"

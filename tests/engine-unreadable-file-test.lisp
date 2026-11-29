@@ -67,7 +67,8 @@ arguments through TRUENAME, which on platforms where the temp dir is a
 symlink (e.g. macOS /var -> /private/var) differs from the raw path."
   (remove-duplicates
    (list (namestring path)
-         (ignore-errors (namestring (truename path))))
+         (handler-case (namestring (truename path))
+           (file-error () nil)))
    :test #'equal))
 
 (defun find-result-for-file (file results)

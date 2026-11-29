@@ -60,7 +60,7 @@
 
 (deftest replace-line-dedup-selective-fix-test
   (testing "Targeted lines 1 and 5 are fixed; lines 2-4 are byte-identical to original"
-    (let* ((test-file (merge-pathnames "mallet-dedup-selective-test.lisp"
+    (let ((test-file (merge-pathnames "mallet-dedup-selective-test.lisp"
                                        (uiop:temporary-directory)))
            (line2 "(defun f2 () nil)")
            (line3 "(defun f3 () nil)")

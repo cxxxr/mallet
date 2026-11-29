@@ -71,7 +71,7 @@
      "Variable 'unused-var' is unused")))
 
 (defun unused-variable-violations (code)
-  (let* ((forms (parser:parse-forms code #P"/tmp/test.lisp"))
+  (let ((forms (parser:parse-forms code #P"/tmp/test.lisp"))
          (rule (make-instance 'rules:unused-variables-rule)))
     (rules:check-form rule (first forms) #P"/tmp/test.lisp")))
 

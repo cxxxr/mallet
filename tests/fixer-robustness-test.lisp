@@ -268,7 +268,8 @@
            (success-io-error-p :unset))
       (unwind-protect
           (progn
-            (ignore-errors (sb-posix:chmod writable #o644))
+            (handler-case (sb-posix:chmod writable #o644)
+              (sb-posix:syscall-error () nil))
             (with-open-file (s writable :direction :output :if-exists :supersede
                                          :if-does-not-exist :create)
               (write-string "content" s))
@@ -279,7 +280,8 @@
                     (declare (ignore has-errors has-warnings has-any))
                     (setf success-io-error-p io-error))
                 (error () (setf success-io-error-p :error)))))
-        (ignore-errors (delete-file writable)))
+        (handler-case (delete-file writable)
+          (file-error () nil)))
       (ok (not success-io-error-p)
           "Successful write returns io-error-p=nil; a stub that always returns T fails here"))))
 
