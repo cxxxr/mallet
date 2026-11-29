@@ -31,6 +31,11 @@ Bound in find-shadows and accessible to all helper functions.")
   "Dynamic variable tracking parsing context: :known-body or :unknown.
 Used in find-references-with-shadows to determine if we should apply Lisp-2 semantics.")
 
+(defvar *local-macros* nil
+  "The local macros in scope at the form being checked, innermost first: a
+list of (NAME SYMBOL-MACRO-P DEFINITION), one per definition of the MACROLET
+and SYMBOL-MACROLET forms enclosing it.")
+
 (defvar *known-macro-signatures* (make-hash-table :test 'equal)
   "Hash table mapping macro names to their indentation signatures (Lem-style).
 Key: macro name (uppercase string), Value: indentation spec.
@@ -1048,30 +1053,12 @@ SEARCHABLE: For partial shadows, sub-expressions that CAN be searched"
             (find-shadows-in-expr clause target-name)))))))
 
 (defun handle-quasiquote-shadow (rest-args target-name)
-  "Handle QUASIQUOTE shadow detection - search only unquoted parts."
-  (labels ((search-quasi (expr)
-             (when (consp expr)
-               (let ((h (first expr)))
-                 (cond
-                   ((or (eq h 'eclector.reader:unquote)
-                        (and (symbolp h)
-                             (string-equal (symbol-name h) "UNQUOTE")
-                             (string-equal (package-name (symbol-package h)) "ECLECTOR.READER")))
-                    (when (rest expr)
-                      (find-shadows-in-expr (second expr) target-name)))
-                   ((or (eq h 'eclector.reader:unquote-splicing)
-                        (and (symbolp h)
-                             (string-equal (symbol-name h) "UNQUOTE-SPLICING")
-                             (string-equal (package-name (symbol-package h)) "ECLECTOR.READER")))
-                    (when (rest expr)
-                      (find-shadows-in-expr (second expr) target-name)))
-                   (t
-                    (when (consp (car expr))
-                      (search-quasi (car expr)))
-                    (when (consp (cdr expr))
-                      (search-quasi (cdr expr)))))))))
-    (dolist (arg rest-args)
-      (search-quasi arg))))
+  "Handle QUASIQUOTE shadow detection - search only the evaluated unquoted parts."
+  (utils:some-evaluated-in-backquote
+   (lambda (form)
+     (find-shadows-in-expr form target-name)
+     nil)
+   rest-args))
 
 
 (defun find-shadows-in-expr (expr target-name)
@@ -1189,6 +1176,51 @@ parameter named TARGET-NAME: that parameter is not the outer variable."
             definitions)
       (tree-mentions-name-p definitions target-name)))
 
+(defun local-macros-of-form (expr)
+  "Return the *LOCAL-MACROS* entries for the definitions of EXPR when it is a
+MACROLET or SYMBOL-MACROLET form, else NIL."
+  (when (and (consp expr)
+             (consp (cdr expr))
+             (a:proper-list-p (second expr)))
+    (let ((symbol-macro-p (base:symbol-matches-p (first expr) "SYMBOL-MACROLET")))
+      (when (or symbol-macro-p (base:symbol-matches-p (first expr) "MACROLET"))
+        (loop for definition in (second expr)
+              when (and (consp definition) (stringp (car definition)))
+                collect (list (base:symbol-name-from-string (car definition))
+                              symbol-macro-p
+                              definition))))))
+
+(defun local-macro-expansion-mentions-p (entry target-name &optional visited)
+  "Return T if the expansion of the local macro of *LOCAL-MACROS* ENTRY may
+contain the symbol TARGET-NAME: the name occurs in its definition (see
+LOCAL-MACRO-DEFINITIONS-MENTION-P), or the definition mentions another local
+macro whose expansion may contain it."
+  (unless (member entry visited :test #'eq)
+    (destructuring-bind (name symbol-macro-p definition) entry
+      (declare (ignore name))
+      (let ((definitions (list definition)))
+        (or (local-macro-definitions-mention-p definitions target-name symbol-macro-p)
+            (some (lambda (other)
+                    (and (not (eq other entry))
+                         (local-macro-definitions-mention-p definitions (first other)
+                                                            symbol-macro-p)
+                         (local-macro-expansion-mentions-p other target-name
+                                                           (cons entry visited))))
+                  *local-macros*))))))
+
+(defun local-macro-use-mentions-p (name symbol-macro-p target-name)
+  "Return T if NAME, used as a macro (or as a symbol macro when
+SYMBOL-MACRO-P), names a local macro of *LOCAL-MACROS* whose expansion may
+contain the symbol TARGET-NAME.  The expansion is code at the place of use, so
+such a use may refer to a variable named TARGET-NAME bound around it."
+  (when (and *local-macros* (stringp name))
+    (let* ((macro-name (base:symbol-name-from-string name))
+           (entry (find-if (lambda (entry)
+                             (and (eq (second entry) symbol-macro-p)
+                                  (string-equal (first entry) macro-name)))
+                           *local-macros*)))
+      (and entry (local-macro-expansion-mentions-p entry target-name)))))
+
 (defun find-references-with-shadows (var-name body shadows)
   "Find if VAR-NAME is referenced in BODY, respecting pre-computed SHADOWS.
 This is Phase 2 of the two-phase reference finding approach. It searches for
@@ -1266,9 +1298,12 @@ IN-FUNCTION-POSITION is true if we're looking at the first element of a form (fu
                  ;; In known context: Skip if in function position (Lisp-2)
                  ;; In unknown context: Check even in function position (conservative)
                  ((stringp expr)
-                  (and (or (not in-function-position)
-                           (eq *parsing-context* :unknown))  ; In unknown context, check CAR too
-                       (string-equal (base:symbol-name-from-string expr) target-name)))
+                  (or (and (or (not in-function-position)
+                               (eq *parsing-context* :unknown))  ; In unknown context, check CAR too
+                           (string-equal (base:symbol-name-from-string expr) target-name))
+                      ;; A local symbol macro whose expansion names the variable
+                      (and (not in-function-position)
+                           (local-macro-use-mentions-p expr t target-name))))
 
                  ;; Dotted list, e.g. a LOOP destructuring pattern (x y . rest):
                  ;; not a form, so search each element and the tail conservatively.
@@ -1294,6 +1329,10 @@ IN-FUNCTION-POSITION is true if we're looking at the first element of a form (fu
                            (some #'search-expr (shadow-info-searchable shadow))))
                         ;; Not a shadow - search recursively
                         (cond
+                          ;; A use of a local macro defined around this scope
+                          ;; whose expansion names the variable
+                          ((local-macro-use-mentions-p (first expr) nil target-name)
+                           t)
                           ;; MACROLET/SYMBOL-MACROLET - a local macro's expansion
                           ;; (often a backquoted template) becomes code where the
                           ;; macro is used, so any occurrence of the name in the
@@ -1304,7 +1343,9 @@ IN-FUNCTION-POSITION is true if we're looking at the first element of a form (fu
                            (or (local-macro-definitions-mention-p
                                 (second expr) target-name
                                 (base:symbol-matches-p (first expr) "SYMBOL-MACROLET"))
-                               (let ((*parsing-context* :known-body))
+                               (let ((*parsing-context* :known-body)
+                                     (*local-macros* (append (local-macros-of-form expr)
+                                                             *local-macros*)))
                                  (some (lambda (form) (search-expr form nil))
                                        (cddr expr)))))
                           ;; QUOTE - pure data, skip
@@ -1312,40 +1353,12 @@ IN-FUNCTION-POSITION is true if we're looking at the first element of a form (fu
                                (eq (first expr) 'quote)
                                (base:symbol-matches-p (first expr) "QUOTE"))
                            nil)
-                          ;; QUASIQUOTE - only search unquoted parts
-                          ((or (eq (first expr) 'eclector.reader:quasiquote)
-                               (and (symbolp (first expr))
-                                    (string-equal (symbol-name (first expr)) "QUASIQUOTE")
-                                    (string-equal (package-name (symbol-package (first expr))) "ECLECTOR.READER")))
-                           ;; Search only in UNQUOTE and UNQUOTE-SPLICING
-                           (labels ((search-quasi (expr)
-                                      (cond
-                                        ((null expr) nil)
-                                        ((stringp expr) nil)  ; Quoted symbols don't count
-                                        ((consp expr)
-                                         (let ((h (first expr)))
-                                           (cond
-                                             ;; UNQUOTE - search the unquoted expression
-                                             ((or (eq h 'eclector.reader:unquote)
-                                                  (and (symbolp h)
-                                                       (string-equal (symbol-name h) "UNQUOTE")
-                                                       (string-equal (package-name (symbol-package h)) "ECLECTOR.READER")))
-                                              (when (rest expr)
-                                                (search-expr (second expr))))
-                                             ;; UNQUOTE-SPLICING - search the unquoted expression
-                                             ((or (eq h 'eclector.reader:unquote-splicing)
-                                                  (and (symbolp h)
-                                                       (string-equal (symbol-name h) "UNQUOTE-SPLICING")
-                                                       (string-equal (package-name (symbol-package h)) "ECLECTOR.READER")))
-                                              (when (rest expr)
-                                                (search-expr (second expr))))
-                                             ;; Other forms - recursively search for unquotes
-                                             (t
-                                              (or (search-quasi (car expr))
-                                                  (when (consp (cdr expr))
-                                                    (search-quasi (cdr expr))))))))
-                                        (t nil))))
-                             (some #'search-quasi (rest expr))))
+                          ;; QUASIQUOTE - only search the unquoted parts that are
+                          ;; evaluated, counting the depth of nested backquotes
+                          ((eq (utils:backquote-operator (first expr)) :quasiquote)
+                           (utils:some-evaluated-in-backquote
+                            (lambda (form) (search-expr form nil))
+                            (rest expr)))
                           ;; Known function in known context - apply Lisp-2
                           ((and (eq *parsing-context* :known-body)
                                 (known-function-p (first expr)))
@@ -1921,45 +1934,21 @@ Returns T if a binding form was checked, NIL otherwise."
 
 (defun quasiquote-form-p (head)
   "Check if HEAD represents a quasiquote form."
-  (or (eq head 'eclector.reader:quasiquote)
-      (and (symbolp head)
-           (string-equal (symbol-name head) "QUASIQUOTE")
-           (string-equal (package-name (symbol-package head)) "ECLECTOR.READER"))))
+  (eq (utils:backquote-operator head) :quasiquote))
 
 (defun check-quasiquote-expr (rest-args line column position-map rule)
-  "Check quasiquoted expression, only descending into unquotes."
-  (labels ((check-quasi (expr)
-             "Recursively check quasiquoted expression, only descending into unquotes."
-             (when (consp expr)
-               (let ((h (first expr)))
-                 (cond
-                   ;; UNQUOTE - check the unquoted expression
-                   ((or (eq h 'eclector.reader:unquote)
-                        (and (symbolp h)
-                             (string-equal (symbol-name h) "UNQUOTE")
-                             (string-equal (package-name (symbol-package h)) "ECLECTOR.READER")))
-                    (when (rest expr)
-                      (check-expr (second expr) line column position-map rule)))
-                   ;; UNQUOTE-SPLICING - check the unquoted expression
-                   ((or (eq h 'eclector.reader:unquote-splicing)
-                        (and (symbolp h)
-                             (string-equal (symbol-name h) "UNQUOTE-SPLICING")
-                             (string-equal (package-name (symbol-package h)) "ECLECTOR.READER")))
-                    (when (rest expr)
-                      (check-expr (second expr) line column position-map rule)))
-                   ;; Other forms - recursively look for unquotes
-                   (t
-                    (when (and (listp expr) (a:proper-list-p expr))
-                      (dolist (subexpr expr)
-                        (check-quasi subexpr)))))))))
-    (when (and (a:proper-list-p rest-args))
-      (dolist (arg rest-args)
-        (check-quasi arg)))))
+  "Check quasiquoted expression, only descending into the evaluated unquotes."
+  (utils:some-evaluated-in-backquote
+   (lambda (form)
+     (check-expr form line column position-map rule)
+     nil)
+   rest-args))
 
 (defun check-expr (expr line column position-map rule)
   "Recursively check expression for unused variables."
   (when (consp expr)
     (let ((head (first expr))
+          (*local-macros* (append (local-macros-of-form expr) *local-macros*))
           (rest-args (rest expr)))
       ;; 1. Try generic checker first for simple binding forms
       ;; The generic checker handles: WITH-*, DOLIST, DOTIMES, DO-SYMBOLS family
@@ -2283,6 +2272,7 @@ Skips LOOP forms - use unused-loop-variables-rule for those."
 Similar to check-expr but only processes LOOP forms."
   (when (consp expr)
     (let ((head (first expr))
+          (*local-macros* (append (local-macros-of-form expr) *local-macros*))
           (rest-args (rest expr)))
       ;; 1. Check if this is a LOOP form
       (when (base:symbol-matches-p head "LOOP")
@@ -2324,38 +2314,13 @@ Similar to check-expr but only processes LOOP forms."
         ((base:symbol-matches-p head "DEFINE-SETF-EXPANDER")
          nil)
 
-        ;; QUASIQUOTE - only check unquoted parts
-        ((or (eq head 'eclector.reader:quasiquote)
-             (and (symbolp head)
-                  (string-equal (symbol-name head) "QUASIQUOTE")
-                  (string-equal (package-name (symbol-package head)) "ECLECTOR.READER")))
-         (labels ((check-quasi (expr)
-                    "Recursively check quasiquoted expression, only descending into unquotes."
-                    (when (consp expr)
-                      (let ((h (first expr)))
-                        (cond
-                          ;; UNQUOTE - check the unquoted expression
-                          ((or (eq h 'eclector.reader:unquote)
-                               (and (symbolp h)
-                                    (string-equal (symbol-name h) "UNQUOTE")
-                                    (string-equal (package-name (symbol-package h)) "ECLECTOR.READER")))
-                           (when (rest expr)
-                             (check-loop-expr (second expr) line column position-map rule)))
-                          ;; UNQUOTE-SPLICING - check the unquoted expression
-                          ((or (eq h 'eclector.reader:unquote-splicing)
-                               (and (symbolp h)
-                                    (string-equal (symbol-name h) "UNQUOTE-SPLICING")
-                                    (string-equal (package-name (symbol-package h)) "ECLECTOR.READER")))
-                           (when (rest expr)
-                             (check-loop-expr (second expr) line column position-map rule)))
-                          ;; Other forms - recursively look for unquotes
-                          (t
-                           (when (and (listp expr) (a:proper-list-p expr))
-                             (dolist (subexpr expr)
-                               (check-quasi subexpr)))))))))
-           (when (and (a:proper-list-p rest-args))
-             (dolist (arg rest-args)
-               (check-quasi arg)))))
+        ;; QUASIQUOTE - only check the evaluated unquoted parts
+        ((quasiquote-form-p head)
+         (utils:some-evaluated-in-backquote
+          (lambda (form)
+            (check-loop-expr form line column position-map rule)
+            nil)
+          rest-args))
 
         ;; 3. Default: recursively check all nested forms
         (t

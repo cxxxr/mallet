@@ -2113,3 +2113,118 @@
            (violations (rules:check-form rule (first forms) #p"test.lisp")))
       (ok (= 1 (length violations)))
       (ok (search "'y'" (violation:violation-message (first violations)))))))
+
+(defun unused-names (code &optional (rule-class 'rules:unused-variables-rule))
+  "Return the messages of the violations of RULE-CLASS for the first form of CODE."
+  (let ((forms (parser:parse-forms code #p"test.lisp"))
+        (rule (make-instance rule-class)))
+    (mapcar #'violation:violation-message
+            (rules:check-form rule (first forms) #p"test.lisp"))))
+
+(deftest outer-local-macro-references
+  (testing "Valid: variable read through a macrolet defined outside its binding (#15)"
+    (ok (null (unused-names "(defun chain (node)
+  (macrolet ((with-base (&body body)
+               `(lambda (env) (let ((v (funcall base env))) ,@body v))))
+    (let ((base (lambda (env) env)))
+      (with-base (print node)))))"))))
+
+  (testing "Valid: variable read through a symbol-macrolet defined outside its binding"
+    (ok (null (unused-names "(defun f ()
+  (symbol-macrolet ((it (car cell)))
+    (let ((cell (list 1)))
+      it)))"))))
+
+  (testing "Valid: variable read through a local macro that uses another one"
+    (ok (null (unused-names "(defun f ()
+  (macrolet ((inner () 'base)
+             (outer () '(inner)))
+    (let ((base 1))
+      (outer))))"))))
+
+  (testing "Valid: unused-loop-variables also sees outer local macros"
+    (ok (null (unused-names "(defun f ()
+  (macrolet ((show () '(print x)))
+    (loop for x in '(1 2) do (show))))"
+                            'rules:unused-loop-variables-rule))))
+
+  (testing "Invalid: the local macro does not mention the variable"
+    (let ((messages (unused-names "(defun f ()
+  (macrolet ((m () '(print 1)))
+    (let ((base 1))
+      (m))))")))
+      (ok (= 1 (length messages)))
+      (ok (search "'base'" (first messages)))))
+
+  (testing "Invalid: the local macro is not used in the variable's scope"
+    (let ((messages (unused-names "(defun f ()
+  (macrolet ((m () 'base))
+    (let ((base 1))
+      (print 2))
+    (m)))")))
+      (ok (= 1 (length messages)))
+      (ok (search "'base'" (first messages)))))
+
+  (testing "Invalid: a macrolet parameter named like the variable is not a reference"
+    (let ((messages (unused-names "(defun f ()
+  (macrolet ((m (base) `(list ,base)))
+    (let ((base 1))
+      (m 2))))")))
+      (ok (= 1 (length messages)))
+      (ok (search "'base'" (first messages)))))
+
+  (testing "Invalid: an inner macrolet of the same name hides the outer macro"
+    (let ((messages (unused-names "(defun f ()
+  (macrolet ((m () 'base))
+    (let ((base 1))
+      (macrolet ((m () 1))
+        (m)))))")))
+      (ok (= 1 (length messages)))
+      (ok (search "'base'" (first messages))))))
+
+(deftest nested-backquote-unquote-depth
+  (testing "Valid: parameters used through ,', in a nested backquote (#16)"
+    (ok (null (unused-names "(defmacro bytes-ref (data pos)
+  `(macrolet ((b (i) `(aref ,',data (+ ,',pos ,i))))
+     (b 0)))"))))
+
+  (testing "Valid: ,,x at depth 2 is evaluated"
+    (ok (null (unused-names "(defmacro m (x) `(a `(b ,,x)))"))))
+
+  (testing "Valid: ,@',x at depth 2 is evaluated"
+    (ok (null (unused-names "(defmacro m (xs)
+  `(macrolet ((n () `(list ,@',xs)))
+     (n)))"))))
+
+  (testing "Valid: ,x under a quote at depth 1 is evaluated"
+    (ok (null (unused-names "(defmacro m (x) `(a '(b ,x)))"))))
+
+  (testing "Valid: unquote in the tail of a dotted template"
+    (ok (null (unused-names "(defmacro m (x) `(a . ,x))"))))
+
+  (testing "Valid: ,,,x at depth 3 is evaluated"
+    (ok (null (unused-names "(defmacro m (x) `(a `(b `(c ,,,x))))"))))
+
+  (testing "Invalid: ,c at depth 2 is not evaluated by the outer backquote"
+    (let ((messages (unused-names "(defmacro m (c) `(a `(b ,c)))")))
+      (ok (= 1 (length messages)))
+      (ok (search "'c'" (first messages)))))
+
+  (testing "Invalid: a LET evaluated through ,', is checked"
+    (let ((messages (unused-names "(defun f () `(a `(b ,',(let ((y 1)) 2))))")))
+      (ok (= 1 (length messages)))
+      (ok (search "'y'" (first messages)))))
+
+  (testing "Valid: a LET under a depth-1 unquote of a nested backquote is template code, not checked"
+    (ok (null (unused-names "(defun f () `(a `(b ,(let ((y 1)) 2))))")))))
+
+(deftest nested-backquote-local-functions
+  (testing "Invalid: an FLET evaluated through ,', in a nested backquote is checked"
+    (let ((messages (unused-names "(defun f () `(a `(b ,',(flet ((unused () 1)) 2))))"
+                                  'rules:unused-local-functions-rule)))
+      (ok (= 1 (length messages)))
+      (ok (search "unused" (first messages)))))
+
+  (testing "Valid: an FLET under a depth-1 unquote of a nested backquote is not checked"
+    (ok (null (unused-names "(defun f () `(a `(b ,(flet ((unused () 1)) 2))))"
+                            'rules:unused-local-functions-rule)))))

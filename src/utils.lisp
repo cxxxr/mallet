@@ -10,6 +10,8 @@
    #:proper-list-of-exact-length-p
    #:proper-list-of-length-range-p
    #:debug-mode-p
+   #:backquote-operator
+   #:some-evaluated-in-backquote
    #:resolve-rule-alias))
 (in-package #:mallet/utils)
 
@@ -97,6 +99,50 @@ This combines proper-list-p and length checking in a single traversal for effici
   "Check if debug mode is enabled."
   (and (find-symbol "*DEBUG-MODE*" "MALLET")
        (symbol-value (find-symbol "*DEBUG-MODE*" "MALLET"))))
+
+;;; Backquote templates
+
+(defun backquote-operator (head)
+  "Return :QUASIQUOTE, :UNQUOTE or :UNQUOTE-SPLICING when HEAD is the
+corresponding Eclector reader symbol (the CAR of `x, ,x, ,@x or ,.x), else NIL."
+  (when (and (symbolp head)
+             (eq (symbol-package head) (find-package "ECLECTOR.READER")))
+    (let ((name (symbol-name head)))
+      (cond ((string= name "QUASIQUOTE") :quasiquote)
+            ((string= name "UNQUOTE") :unquote)
+            ((or (string= name "UNQUOTE-SPLICING")
+                 (string= name "UNQUOTE-NSPLICING"))
+             :unquote-splicing)
+            (t nil)))))
+
+(defun some-evaluated-in-backquote (predicate template)
+  "Call PREDICATE on each form of the backquote TEMPLATE (the arguments of a
+QUASIQUOTE form) that is evaluated when the backquote form is evaluated, and
+return the first non-NIL value.
+
+Unquote depth is counted through nested backquotes: each QUASIQUOTE adds a
+level and each UNQUOTE removes one, and the argument of an unquote that
+brings the depth to 0 is evaluated, whatever lies in between (a QUOTE
+included).  So in `(f `(g ,',x ,y)) X is evaluated but Y is not: Y is
+evaluated only when the inner backquote's expansion is.  The rest of the
+template, data at this level, is not passed to PREDICATE.  Handles dotted
+and circular templates."
+  (let ((visited (make-hash-table :test 'eq)))
+    (labels ((walk (x depth)
+               (when (and (consp x) (not (gethash x visited)))
+                 (setf (gethash x visited) t)
+                 (let ((operator (backquote-operator (car x))))
+                   (cond
+                     ((and operator (consp (cdr x)))
+                      (if (eq operator :quasiquote)
+                          (walk (cadr x) (1+ depth))
+                          (if (<= depth 1)
+                              (funcall predicate (cadr x))
+                              (walk (cadr x) (1- depth)))))
+                     (t
+                      (or (walk (car x) depth)
+                          (walk (cdr x) depth))))))))
+      (walk template 1))))
 
 (defparameter *rule-aliases*
   '((:eval-usage          . :no-eval)
