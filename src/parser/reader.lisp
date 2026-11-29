@@ -50,15 +50,79 @@ This avoids package resolution issues when linting code with unknown packages."
 Delegates to default implementation."
   (call-next-method))
 
+;;; Reader conditionals
+;;;
+;;; Mallet does not know which implementation or features the linted code will
+;;; be loaded with, so it lints every branch: both #+FOO and #-FOO forms are
+;;; read (issue #12).  Only feature expressions whose value is the same
+;;; wherever the code is loaded are honored:
+;;;   - MALLET, which is true here because this reader is Mallet reading the
+;;;     file.  #+mallet suppression declarations are therefore seen by Mallet
+;;;     (and skipped by the normal Lisp reader), and #-mallet forms are not.
+;;;   - (OR) and (AND) -- the idioms #+(or) / #-(and) for commented-out code.
+;;; Every other feature is unknown, and a reader conditional whose expression
+;;; is unknown keeps its form whatever the sign.
+;;;
+;;; Feature symbols reach EVALUATE-FEATURE-EXPRESSION as the strings built by
+;;; INTERPRET-SYMBOL (e.g. "CURRENT:sbcl"), so they are compared by name.
+
+(defvar *reader-conditional-sign* nil
+  "Sign of the reader conditional currently being read: :PLUS for #+,
+:MINUS for #-, NIL outside one.  Bound by the CALL-READER-MACRO method,
+because EVALUATE-FEATURE-EXPRESSION is not told which sign it serves.")
+
+(defun feature-name (feature)
+  "Return the name of the feature designator FEATURE (a symbol, or a string
+from INTERPRET-SYMBOL such as \"CURRENT:sbcl\" or \":sbcl\"), or NIL."
+  (typecase feature
+    (symbol (symbol-name feature))
+    (string (subseq feature (1+ (or (position #\: feature :from-end t) -1))))
+    (t nil)))
+
+(defun feature-name-p (feature name)
+  "Return true if FEATURE names the feature NAME (case-insensitively)."
+  (let ((feature-name (feature-name feature)))
+    (and feature-name (string-equal feature-name name))))
+
+(defun feature-expression-truth (feature-expression)
+  "Evaluate FEATURE-EXPRESSION in three-valued logic.
+Returns :TRUE, :FALSE or :UNKNOWN.  Only MALLET has a known value (:TRUE);
+every other feature is :UNKNOWN, and NOT / OR / AND combine values with
+Kleene logic, so (OR) is :FALSE and (AND) is :TRUE."
+  (flet ((combine (subexpressions absorbing identity)
+           ;; ABSORBING decides the result as soon as one operand has it;
+           ;; otherwise the result is IDENTITY unless some operand is unknown.
+           (let ((result identity))
+             (dolist (sub subexpressions result)
+               (let ((value (feature-expression-truth sub)))
+                 (cond ((eq value absorbing) (return absorbing))
+                       ((eq value :unknown) (setf result :unknown))))))))
+    (cond
+      ((atom feature-expression)
+       (if (feature-name-p feature-expression "MALLET") :true :unknown))
+      ;; Malformed (dotted) expression: no opinion
+      ((not (listp (cdr (last feature-expression)))) :unknown)
+      ((feature-name-p (car feature-expression) "NOT")
+       (case (feature-expression-truth (second feature-expression))
+         (:true :false)
+         (:false :true)
+         (t :unknown)))
+      ((feature-name-p (car feature-expression) "OR")
+       (combine (cdr feature-expression) :true :false))
+      ((feature-name-p (car feature-expression) "AND")
+       (combine (cdr feature-expression) :false :true))
+      (t :unknown))))
+
 (defmethod eclector.reader:evaluate-feature-expression ((client string-parse-result-client) feature-expression)
   "Evaluate feature expressions for reader conditionals.
 
-   For most features, returns T to include all conditional code during linting.
-   However, #+mallet is special - it should only be included when :mallet is in *features*,
-   so suppression declarations don't affect normal code loading."
-  (if (eq feature-expression :mallet)
-      (member :mallet *features*)
-      t))
+Known expressions (see FEATURE-EXPRESSION-TRUTH) get their real value.  For
+unknown ones the result is chosen so that the guarded form is read whatever
+the sign: T for #+ and NIL for #- (Eclector inverts the value for #-)."
+  (ecase (feature-expression-truth feature-expression)
+    (:true t)
+    (:false nil)
+    (:unknown (not (eq *reader-conditional-sign* :minus)))))
 
 (defmethod eclector.reader:evaluate-expression ((client string-parse-result-client) expression)
   "Handle read-time evaluation (#. reader macro).
@@ -76,7 +140,15 @@ rules can see variable references. For plain strings with no interpolation,
 returns :unknown-reader-macro. All other unknown dispatch characters also
 return :unknown-reader-macro after consuming the following form."
   (handler-case
-      (call-next-method)
+      (let ((*reader-conditional-sign*
+              ;; For #+ / #-, the dispatch character has been consumed and the
+              ;; sub-character is next.  Any other reader macro resets the sign
+              ;; so it does not leak into nested reads.
+              (and (char= char #\#)
+                   (case (peek-char nil input-stream nil nil)
+                     (#\+ :plus)
+                     (#\- :minus)))))
+        (call-next-method))
     (eclector.readtable:unknown-macro-sub-character (condition)
       ;; Extract sub-char from the condition.  Prefer eclector's public
       ;; reader SUB-CHARACTER (newer versions); fall back to the internal

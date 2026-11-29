@@ -78,6 +78,22 @@
              (forms (parser:parse-forms text tmpfile))
              (rule (make-instance 'rules:unused-imported-symbols-rule))
              (violations (rules:check-form rule (first forms) tmpfile)))
+        (ok (null violations)))))
+
+  (testing "Valid: imported symbol used only under #-feature (issue #12)"
+    (with-test-file (tmpfile "(defpackage #:test-package
+                                 (:use #:cl)
+                                 (:import-from #:alexandria
+                                  #:ensure-list
+                                  #:flatten))
+                               (in-package #:test-package)
+                               (defun baz (x) (flatten x))
+                               #-clysm
+                               (defun bar (x) (ensure-list x))")
+      (let* ((text (uiop:read-file-string tmpfile))
+             (forms (parser:parse-forms text tmpfile))
+             (rule (make-instance 'rules:unused-imported-symbols-rule))
+             (violations (rules:check-form rule (first forms) tmpfile)))
         (ok (null violations))))))
 
 (deftest unused-imported-symbols-invalid
