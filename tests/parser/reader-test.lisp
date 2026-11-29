@@ -232,3 +232,47 @@
       (let ((expr (parser:form-expr (first forms))))
         (ok (characterp expr))
         (ok (= #x1F600 (char-code expr)))))))
+
+;;; Reader conditionals (issue #12): every branch is read, except expressions
+;;; whose value is known everywhere (MALLET, (OR), (AND)).
+
+(defun read-heads (text)
+  "Parse TEXT and return the downcased name of the head symbol of each form."
+  (mapcar (lambda (form)
+            (let ((head (first (parser:form-expr form))))
+              (string-downcase (subseq head (1+ (or (position #\: head :from-end t) -1))))))
+          (parser:parse-forms text #P"test.lisp")))
+
+(deftest parse-reader-conditionals
+  (testing "#+feature and #-feature forms are both read"
+    (ok (equal '("a" "b") (read-heads "#+sbcl (a) #-sbcl (b)")))
+    (ok (equal '("a") (read-heads "#-clysm (a)")))
+    (ok (equal '("a") (read-heads "#-:clysm (a)"))))
+
+  (testing "Compound expressions of unknown features are read with either sign"
+    (ok (equal '("a" "b" "c" "d" "e" "f")
+               (read-heads "#+(or sbcl ccl) (a) #-(or sbcl ccl) (b)
+                            #+(and sbcl unix) (c) #-(and sbcl unix) (d)
+                            #+(not sbcl) (e) #-(not sbcl) (f)"))))
+
+  (testing "Both branches are read inside a form"
+    (let ((expr (parser:form-expr
+                 (first (parser:parse-forms "(if x #+sbcl a #-sbcl b)" #P"test.lisp")))))
+      (ok (= 4 (length expr)))))
+
+  (testing "Nested reader conditionals"
+    (let ((expr (parser:form-expr
+                 (first (parser:parse-forms "#-sbcl (f #+ccl a #-ccl b)" #P"test.lisp")))))
+      (ok (= 3 (length expr)))))
+
+  (testing "#+(or) and #-(and) comment out code"
+    (ok (equal '("b") (read-heads "#+(or) (a) (b) #-(and) (c)")))
+    (ok (equal '("a" "b") (read-heads "#-(or) (a) #+(and) (b)")))
+    (ok (null (read-heads "#+(and sbcl (or)) (a) #-(or sbcl (and)) (b)")))
+    (ok (equal '("a") (read-heads "#+(or sbcl (or)) (a)"))))
+
+  (testing "MALLET is always true for Mallet's reader"
+    (ok (equal '("a") (read-heads "#+mallet (a) #-mallet (b)")))
+    (ok (equal '("a") (read-heads "#+(and mallet sbcl) (a) #-(or mallet sbcl) (b)")))
+    (ok (null (read-heads "#+(not mallet) (a)")))
+    (ok (equal '("a") (read-heads "#-(not mallet) (a)")))))
