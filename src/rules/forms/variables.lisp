@@ -36,6 +36,13 @@ Used in find-references-with-shadows to determine if we should apply Lisp-2 sema
 list of (NAME SYMBOL-MACRO-P DEFINITION), one per definition of the MACROLET
 and SYMBOL-MACROLET forms enclosing it.")
 
+(defvar *file-macros* nil
+  "The global macros defined at top level in the file being checked, or NIL:
+a FILE-MACROS struct (see CURRENT-FILE-MACROS).")
+
+(defvar *file-macros-cache* nil
+  "The FILE-MACROS struct last made, for the forms it was made from.")
+
 (defvar *known-macro-signatures* (make-hash-table :test 'equal)
   "Hash table mapping macro names to their indentation signatures (Lem-style).
 Key: macro name (uppercase string), Value: indentation spec.
@@ -1208,18 +1215,126 @@ macro whose expansion may contain it."
                                                            (cons entry visited))))
                   *local-macros*))))))
 
+(defstruct (file-macros (:constructor %make-file-macros (key)))
+  "The DEFMACRO definitions found at top level in the forms of a file
+\(directly or in a PROGN or EVAL-WHEN), by macro name, and a memo of
+FILE-MACRO-USE-MENTIONS-P.  KEY is what they were made from."
+  (key nil :read-only t)
+  (definitions (make-hash-table :test 'equalp) :read-only t)
+  (mentions (make-hash-table :test 'equalp) :read-only t))
+
+(defun collect-top-level-macros (expr definitions)
+  "Record in DEFINITIONS the (LAMBDA-LIST . BODY) of the DEFMACRO form EXPR,
+or of each DEFMACRO form in the PROGN or EVAL-WHEN form EXPR."
+  (when (and (consp expr) (a:proper-list-p expr))
+    (let ((head (first expr)))
+      (cond
+        ((and (base:symbol-matches-p head "DEFMACRO")
+              (stringp (second expr))
+              (consp (cddr expr)))
+         (setf (gethash (base:symbol-name-from-string (second expr)) definitions)
+               (cddr expr)))
+        ((base:symbol-matches-p head "PROGN")
+         (dolist (sub (rest expr))
+           (collect-top-level-macros sub definitions)))
+        ((base:symbol-matches-p head "EVAL-WHEN")
+         (dolist (sub (cddr expr))
+           (collect-top-level-macros sub definitions)))))))
+
+(defun make-file-macros (key exprs)
+  "A FILE-MACROS struct with KEY for the global macros that the top-level
+expressions EXPRS define."
+  (let ((file-macros (%make-file-macros key)))
+    (dolist (expr exprs)
+      (collect-top-level-macros expr (file-macros-definitions file-macros)))
+    file-macros))
+
+(defun current-file-macros (form-expr)
+  "The FILE-MACROS of the file being checked: of BASE:*FILE-FORMS* when the
+engine gave them (made once per file), else of FORM-EXPR alone."
+  (let ((forms base:*file-forms*))
+    (cond
+      ((null forms) (make-file-macros nil (list form-expr)))
+      ((and *file-macros-cache* (eq (file-macros-key *file-macros-cache*) forms))
+       *file-macros-cache*)
+      (t
+       (setf *file-macros-cache*
+             (make-file-macros forms (mapcar #'parser:form-expr forms)))))))
+
+(defun macro-template-mentions-p (definition target-name visited)
+  "Return T if a symbol named TARGET-NAME is written in the expansion template
+of the global macro DEFINITION, a (LAMBDA-LIST . BODY): in a backquoted part
+of BODY that is not evaluated when the macro is expanded (counting the depth
+of nested backquotes, as UTILS:SOME-EVALUATED-IN-BACKQUOTE does), or in a
+quoted constant, which an expander may put into its expansion.  Such a symbol
+becomes code at the place of use, so it may refer to a variable bound there.
+A template that uses another macro of *FILE-MACROS* whose template mentions
+TARGET-NAME counts too.  Symbols in code that only runs at expansion time do
+not count, nor do the macro's parameters (they are unquoted to be used)."
+  (let ((seen (make-hash-table :test 'eq)))
+    (labels ((walk (x depth)
+               (cond
+                 ((stringp x)
+                  (and (>= depth 1)
+                       (let ((name (base:symbol-name-from-string x)))
+                         (or (string-equal name target-name)
+                             (let ((other (gethash name (file-macros-definitions
+                                                         *file-macros*))))
+                               (and other
+                                    (not (member other visited :test #'eq))
+                                    (macro-template-mentions-p
+                                     other target-name (cons definition visited))))))))
+                 ((and (consp x) (not (gethash x seen)))
+                  (setf (gethash x seen) t)
+                  (let ((operator (utils:backquote-operator (car x))))
+                    (cond
+                      ((and operator (consp (cdr x)))
+                       (walk (cadr x) (if (eq operator :quasiquote)
+                                          (1+ depth)
+                                          (max 0 (1- depth)))))
+                      ((and (= depth 0)
+                            (or (eq (car x) 'quote)
+                                (base:symbol-matches-p (car x) "QUOTE"))
+                            (consp (cdr x)))
+                       (walk (cadr x) 1))
+                      (t
+                       (or (walk (car x) depth)
+                           (walk (cdr x) depth))))))
+                 (t nil))))
+      (walk (cdr definition) 0))))
+
+(defun file-macro-use-mentions-p (macro-name target-name)
+  "Return T if MACRO-NAME names a global macro of *FILE-MACROS* whose
+expansion template mentions TARGET-NAME (see MACRO-TEMPLATE-MENTIONS-P)."
+  (when *file-macros*
+    (let ((definition (gethash macro-name (file-macros-definitions *file-macros*))))
+      (when definition
+        (let ((key (concatenate 'string macro-name " " target-name))
+              (memo (file-macros-mentions *file-macros*)))
+          (multiple-value-bind (value found) (gethash key memo)
+            (if found
+                value
+                (setf (gethash key memo)
+                      (and (macro-template-mentions-p definition target-name '())
+                           t)))))))))
+
 (defun local-macro-use-mentions-p (name symbol-macro-p target-name)
   "Return T if NAME, used as a macro (or as a symbol macro when
 SYMBOL-MACRO-P), names a local macro of *LOCAL-MACROS* whose expansion may
-contain the symbol TARGET-NAME.  The expansion is code at the place of use, so
-such a use may refer to a variable named TARGET-NAME bound around it."
-  (when (and *local-macros* (stringp name))
+contain the symbol TARGET-NAME, or, when no local macro has that name, a
+global macro defined at top level in the file whose expansion template
+mentions it.  The expansion is code at the place of use, so such a use may
+refer to a variable named TARGET-NAME bound around it."
+  (when (stringp name)
     (let* ((macro-name (base:symbol-name-from-string name))
            (entry (find-if (lambda (entry)
                              (and (eq (second entry) symbol-macro-p)
                                   (string-equal (first entry) macro-name)))
                            *local-macros*)))
-      (and entry (local-macro-expansion-mentions-p entry target-name)))))
+      (cond
+        (entry (local-macro-expansion-mentions-p entry target-name))
+        (symbol-macro-p nil)
+        (t (file-macro-use-mentions-p macro-name target-name))))))
 
 (defun find-references-with-shadows (var-name body shadows)
   "Find if VAR-NAME is referenced in BODY, respecting pre-computed SHADOWS.
@@ -2232,13 +2347,14 @@ Skips LOOP forms - use unused-loop-variables-rule for those."
   (check-type file pathname)
 
   ;; Delegate to check-form-recursive for automatic suppression handling
-  (base:check-form-recursive rule
-                             (parser:form-expr form)
-                             file
-                             (parser:form-line form)
-                             (parser:form-column form)
-                             nil ; no function-name context
-                             (parser:form-position-map form)))
+  (let ((*file-macros* (current-file-macros (parser:form-expr form))))
+    (base:check-form-recursive rule
+                               (parser:form-expr form)
+                               file
+                               (parser:form-line form)
+                               (parser:form-column form)
+                               nil ; no function-name context
+                               (parser:form-position-map form))))
 
 (defmethod base:check-form-recursive ((rule unused-variables-rule) expr file line column
                                       &optional function-name position-map)
