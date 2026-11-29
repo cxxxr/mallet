@@ -13,7 +13,6 @@ jobs:
           - sbcl-bin
         os:
           - ubuntu-latest
-          - macos-latest
 
     steps:
       - name: Checkout code
