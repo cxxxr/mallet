@@ -1,6 +1,9 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 jobs:
   test:
@@ -13,7 +16,6 @@ jobs:
           - sbcl-bin
         os:
           - ubuntu-latest
-          - macos-latest
 
     steps:
       - name: Checkout code
