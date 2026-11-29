@@ -356,10 +356,7 @@ variable named LABELS) is not an FLET/LABELS form and must not be checked as one
 
 (defun quasiquote-form-p (head)
   "Check if HEAD represents a quasiquote form."
-  (or (eq head 'eclector.reader:quasiquote)
-      (and (symbolp head)
-           (string-equal (symbol-name head) "QUASIQUOTE")
-           (string-equal (package-name (symbol-package head)) "ECLECTOR.READER"))))
+  (eq (utils:backquote-operator head) :quasiquote))
 
 (defun check-expr (expr line column position-map rule)
   "Recursively check expression for unused local functions."
@@ -390,35 +387,13 @@ variable named LABELS) is not an FLET/LABELS form and must not be checked as one
                                   (rest rest-args)))
            (check-subexpr subexpr line column position-map rule)))
 
-        ;; QUASIQUOTE - only check unquoted parts
+        ;; QUASIQUOTE - only check the evaluated unquoted parts
         ((quasiquote-form-p head)
-         (labels ((check-quasi (expr)
-                    "Recursively check quasiquoted expression, only descending into unquotes."
-                    (when (consp expr)
-                      (let ((h (first expr)))
-                        (cond
-                          ;; UNQUOTE - check the unquoted expression
-                          ((or (eq h 'eclector.reader:unquote)
-                               (and (symbolp h)
-                                    (string-equal (symbol-name h) "UNQUOTE")
-                                    (string-equal (package-name (symbol-package h)) "ECLECTOR.READER")))
-                           (when (rest expr)
-                             (check-expr (second expr) line column position-map rule)))
-                          ;; UNQUOTE-SPLICING - check the unquoted expression
-                          ((or (eq h 'eclector.reader:unquote-splicing)
-                               (and (symbolp h)
-                                    (string-equal (symbol-name h) "UNQUOTE-SPLICING")
-                                    (string-equal (package-name (symbol-package h)) "ECLECTOR.READER")))
-                           (when (rest expr)
-                             (check-expr (second expr) line column position-map rule)))
-                          ;; Other forms - recursively look for unquotes
-                          (t
-                           (when (and (listp expr) (a:proper-list-p expr))
-                             (dolist (subexpr expr)
-                               (check-quasi subexpr)))))))))
-           (when (and (a:proper-list-p rest-args))
-             (dolist (arg rest-args)
-               (check-quasi arg)))))
+         (utils:some-evaluated-in-backquote
+          (lambda (form)
+            (check-expr form line column position-map rule)
+            nil)
+          rest-args))
 
         ;; 3. Default: recursively check all nested forms
         (t
