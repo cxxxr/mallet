@@ -12,6 +12,7 @@
    #:debug-mode-p
    #:backquote-operator
    #:some-evaluated-in-backquote
+   #:*rule-aliases*
    #:resolve-rule-alias))
 (in-package #:mallet/utils)
 

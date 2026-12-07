@@ -737,6 +737,34 @@ fi
 
 # ---- End mutually exclusive flag tests ----
 
+echo ""
+echo "Testing project rules loaded by :load-rules..."
+echo ""
+
+# The fixture's .mallet.lisp loads rules/no-legacy-prefix.lisp; auto-discovery must find it.
+test_start "Project rule from :load-rules reports violations"
+PROJECT_RULES_EXIT=0
+PROJECT_RULES_OUTPUT=$("$CLI" --format line "$FIXTURES/project-rules/target.lisp" 2>&1) || PROJECT_RULES_EXIT=$?
+if [ "$PROJECT_RULES_EXIT" -eq 1 ] \
+   && [ "$(echo "$PROJECT_RULES_OUTPUT" | grep -c 'no-legacy-prefix')" -eq 2 ]; then
+    test_pass
+else
+    test_fail "Expected exit 1 with 2 no-legacy-prefix violations; got exit $PROJECT_RULES_EXIT: $PROJECT_RULES_OUTPUT"
+fi
+
+test_start "Unloadable :load-rules file exits 3 naming the file"
+TMP_PROJECT=$(mktemp -d)
+printf '(:mallet-config (:load-rules "missing-rules.lisp"))\n' > "$TMP_PROJECT/.mallet.lisp"
+printf '(defun f () 1)\n' > "$TMP_PROJECT/a.lisp"
+LOAD_FAIL_EXIT=0
+LOAD_FAIL_OUTPUT=$("$CLI" "$TMP_PROJECT/a.lisp" 2>&1) || LOAD_FAIL_EXIT=$?
+rm -rf "$TMP_PROJECT"
+if [ "$LOAD_FAIL_EXIT" -eq 3 ] && echo "$LOAD_FAIL_OUTPUT" | grep -q 'missing-rules.lisp'; then
+    test_pass
+else
+    test_fail "Expected exit 3 naming missing-rules.lisp; got exit $LOAD_FAIL_EXIT: $LOAD_FAIL_OUTPUT"
+fi
+
 # Summary
 echo ""
 echo "========================================="

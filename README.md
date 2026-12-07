@@ -224,6 +224,63 @@ CLI options (--enable, --disable) > .mallet.lisp > Presets (:default, :all)
 
 Example: `mallet --enable line-length:max=80 src/` overrides any `:line-length` settings in `.mallet.lisp`.
 
+## Project Rules
+
+A project can add its own rules, for conventions that only make sense there (e.g. "do not use this package nickname"). List the rule files in `:load-rules`; paths are relative to `.mallet.lisp`:
+
+```lisp
+(:mallet-config
+ (:extends :default)
+ (:load-rules "lint/no-legacy-prefix.lisp")
+ (:enable :no-legacy-prefix))
+```
+
+A rule file defines a subclass of `mallet/rules/base:rule`, a `check-tokens`, `check-form` or `check-text` method for it, and registers the class with `mallet/rules:register-rule`. The rule name comes from the class's `:name` initarg:
+
+```lisp
+(defpackage #:my-project-lint/no-legacy-prefix
+  (:use #:cl)
+  (:local-nicknames
+   (#:base #:mallet/rules/base)
+   (#:parser #:mallet/parser)
+   (#:violation #:mallet/violation)
+   (#:rules #:mallet/rules)))
+(in-package #:my-project-lint/no-legacy-prefix)
+
+(defclass no-legacy-prefix-rule (base:rule)
+  ()
+  (:default-initargs
+   :name :no-legacy-prefix
+   :description "Import from the defining package instead of using legacy:"
+   :severity :warning
+   :category :practice
+   :type :token))
+
+(defmethod base:check-tokens ((rule no-legacy-prefix-rule) tokens file)
+  (loop for token in tokens
+        for raw = (parser:token-raw token)
+        when (and (eq (parser:token-type token) :symbol)
+                  (eql 0 (search "legacy:" raw :test #'char-equal)))
+          collect (make-instance 'violation:violation
+                                 :rule :no-legacy-prefix
+                                 :file file
+                                 :line (parser:token-line token)
+                                 :column (parser:token-column token)
+                                 :severity (base:rule-severity rule)
+                                 :message (format nil "Avoid legacy:, found ~A" raw))))
+
+(rules:register-rule 'no-legacy-prefix-rule)
+```
+
+Once loaded, a project rule is configured like a built-in one: `:enable` with options, `:disable`, `:for-paths`, presets and `; mallet:suppress` comments all accept its name. See the rules under `src/rules/` for form-level examples.
+
+Notes:
+
+- **`:load-rules` runs code.** Loading a rule file executes it, so running mallet on a project trusts that project's `.mallet.lisp` as much as its build. Do not lint untrusted checkouts with their own config.
+- The rule API is mallet's internal packages (`mallet/rules/base`, `mallet/parser`, `mallet/violation`). They can change between versions; pin the mallet version your rules are written for.
+- A project rule cannot reuse a built-in rule name.
+- `--enable` / `--disable` on the command line and `--list-rules` know only the built-in rules, since they are processed before `.mallet.lisp` is read.
+
 ## Suppressing Violations
 
 Use `#+mallet` with `declaim` or `declare` to suppress specific rules. The `#+mallet` flag makes suppressions invisible during normal code loading.
