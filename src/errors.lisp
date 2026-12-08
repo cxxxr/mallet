@@ -40,7 +40,10 @@
            #:unknown-config-form
            #:unknown-config-form-form
            #:unknown-config-directive
-           #:unknown-config-directive-directive))
+           #:unknown-config-directive-directive
+           #:invalid-project-rule
+           #:invalid-project-rule-class-name
+           #:invalid-project-rule-reason))
 (in-package #:mallet/errors)
 
 ;;; Base error conditions
@@ -150,6 +153,19 @@
                (format stream "~%Cause: ~A"
                        (config-parse-failed-cause condition)))))
   (:documentation "Signaled when a config file cannot be parsed."))
+
+;;; Project rule registration
+
+(define-condition invalid-project-rule (mallet-error)
+  ((class-name :initarg :class-name
+               :reader invalid-project-rule-class-name)
+   (reason :initarg :reason
+           :reader invalid-project-rule-reason))
+  (:report (lambda (condition stream)
+             (format stream "Cannot register project rule ~S: ~A"
+                     (invalid-project-rule-class-name condition)
+                     (invalid-project-rule-reason condition))))
+  (:documentation "Signaled when REGISTER-RULE is given a class it cannot register."))
 
 ;;; CLI rule option error conditions
 

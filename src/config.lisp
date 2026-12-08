@@ -245,6 +245,40 @@ Signals circular-preset-reference on cycles, unknown-preset when not found."
        ":for-paths expects string glob patterns, but got: ~S"
        pattern))))
 
+(defun validate-load-rules-paths (paths)
+  "Validate and return :load-rules PATHS."
+  (dolist (path paths paths)
+    (unless (stringp path)
+      (config-validation-error
+       ":load-rules expects string file paths, but got: ~S"
+       path))))
+
+(defun load-rule-file (path root-dir)
+  "Load the project rule file PATH, relative to ROOT-DIR, signaling a config error on failure."
+  (let ((file (merge-pathnames (uiop:parse-native-namestring path) root-dir)))
+    (unless (probe-file file)
+      (config-validation-error ":load-rules file not found: ~A" path))
+    ;; Any condition from the rule file is reported as a config error naming the file;
+    ;; otherwise it surfaces as a bare "Fatal error" with no hint of where it came from.
+    (handler-case
+        (let ((*package* (find-package '#:cl-user))
+              (*readtable* (copy-readtable nil))
+              (*load-verbose* nil)
+              (*compile-verbose* nil))
+          (load file))
+      (error (e)
+        ;; SBCL's LOAD has already printed "While evaluating the form ..." without a newline
+        (fresh-line *error-output*)
+        (config-validation-error "Failed to load rule file ~A: ~A" path e)))))
+
+(defun load-project-rules (config-sexp root-dir)
+  "Load the rule files listed by :load-rules in CONFIG-SEXP.
+Runs before presets and :enable are resolved, since both may name the rules these files register."
+  (dolist (item (rest config-sexp))
+    (when (and (consp item) (eq (first item) :load-rules))
+      (dolist (path (validate-load-rules-paths (rest item)))
+        (load-rule-file path root-dir)))))
+
 (defun create-rule-from-spec (rule-spec)
   "Create a rule instance from a rule specification.
 RULE-SPEC is a cons of (rule-name . options-plist)."
@@ -382,6 +416,9 @@ falling back to built-in presets."
                    (:set-severity
                     ;; Already collected in pre-pass above; skip here.
                     nil)
+                   (:load-rules
+                    ;; Loaded by LOAD-CONFIG before parsing, which needs the config's directory.
+                    (validate-load-rules-paths (rest item)))
                    (:ignore
                     ;; Ignore patterns: (:ignore "pattern1" "pattern2" ...)
                     (setf ignore-patterns (validate-ignore-patterns (rest item))))
@@ -552,6 +589,7 @@ preset is resolved and returned."
     (handler-case
         (multiple-value-bind (preset-forms config-sexp)
             (read-mallet-forms pathname)
+          (load-project-rules config-sexp root-dir)
           (let* ((preset-defs (mapcar #'parse-preset-definition preset-forms))
                  (registry (build-preset-registry preset-defs))
                  (config

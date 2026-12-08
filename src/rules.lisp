@@ -1,6 +1,7 @@
 (uiop:define-package #:mallet/rules
   (:use #:cl)
-  (:local-nicknames (#:utils #:mallet/utils))
+  (:local-nicknames (#:utils #:mallet/utils)
+                    (#:errors #:mallet/errors))
   (:use-reexport #:mallet/rules/base
                  #:mallet/rules/text
                  #:mallet/rules/tokens/bare-float-literal
@@ -26,6 +27,8 @@
                  #:mallet/rules/asdf-reader-conditional
                  #:mallet/rules/forms/coalton)
   (:export #:*all-rule-names*
+           #:*project-rules*
+           #:register-rule
            #:make-rule))
 (in-package #:mallet/rules)
 
@@ -91,7 +94,31 @@
     :function-length
     :cyclomatic-complexity
     :comment-ratio)
-  "All canonical rule names accepted by MAKE-RULE.")
+  "All canonical built-in rule names accepted by MAKE-RULE.")
+
+(defvar *project-rules* (make-hash-table :test 'eq)
+  "Rule classes registered by REGISTER-RULE, keyed by rule name.
+Filled by the rule files a project lists in :load-rules of its .mallet.lisp.")
+
+(defun register-rule (class-name)
+  "Register CLASS-NAME, a subclass of RULE, so MAKE-RULE and configs accept its name.
+Returns the rule name, which comes from the class's :name default initarg.
+A project rule may not reuse a built-in name: a config naming it would silently get
+a different rule depending on whether the rule file was loaded."
+  (check-type class-name symbol)
+  (let ((class (find-class class-name)))
+    (unless (subtypep class 'rule)
+      (error 'errors:invalid-project-rule
+             :class-name class-name
+             :reason (format nil "not a subclass of ~S" 'rule)))
+    (let ((name (rule-name (make-instance class))))
+      (when (or (member name *all-rule-names*)
+                (assoc name utils:*rule-aliases*))
+        (error 'errors:invalid-project-rule
+               :class-name class-name
+               :reason (format nil "~S is the name of a built-in rule" name)))
+      (setf (gethash name *project-rules*) class-name)
+      name)))
 
 (defun make-rule (name &rest options)
   "Create a rule instance based on NAME and OPTIONS.
@@ -212,4 +239,7 @@ Severity and category defaults are defined in each rule class's :default-initarg
        (apply #'make-instance 'comment-ratio-rule options))
 
       (otherwise
-       (error "Unknown rule name: ~A" name)))))
+       (let ((class-name (gethash name *project-rules*)))
+         (unless class-name
+           (error "Unknown rule name: ~A" name))
+         (apply #'make-instance class-name options))))))

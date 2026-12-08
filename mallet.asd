@@ -115,6 +115,7 @@
    (:file "config-test")
    (:file "config-directives-test")
    (:file "config-ignore-test")
+   (:file "project-rules-test")
    (:file "cli-parsing-test")
    (:file "fixer-test")
    (:file "fixer-robustness-test")
