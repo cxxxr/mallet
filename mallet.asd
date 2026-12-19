@@ -129,6 +129,7 @@
    (:file "engine-cross-file-integration-test")
    (:file "engine-unreadable-file-test")
    (:file "engine-rule-error-test")
+   (:file "engine-parse-once-test")
    (:file "init-test")
    (:file "engine-coalton-lisp-test")
    (:file "engine-coalton-lisp-dispatch-test")
@@ -149,7 +150,8 @@
      (:file "loop-test")
      (:file "unknown-reader-macros")
      (:file "read-eval-security")
-     (:file "deep-nesting-test")))
+     (:file "deep-nesting-test")
+     (:file "nesting-limit-test")))
 
    (:module "rules"
     :pathname "rules"

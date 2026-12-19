@@ -2223,7 +2223,7 @@ when FILE cannot be read or parsed."
       (when (probe-file file)
         (collect-special-names
          (mapcar #'parser:form-expr
-                 (nth-value 0 (parser:parse-forms (uiop:read-file-string file) file)))))
+                 (base:file-source-forms file))))
     (error () nil)))
 
 (defclass needless-let*-rule (base:rule)

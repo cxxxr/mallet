@@ -41,44 +41,43 @@ Flags :symbol where #:symbol should be used in defpackage :use, :export,
 
 (defun extract-symbol-source-at (source-text line column)
   "Extract symbol source starting at LINE and COLUMN (0-based column)."
-  (let ((lines (uiop:split-string source-text :separator '(#\Newline))))
-    (when (and (plusp line) (<= line (length lines)))
-      (let ((line-text (nth (1- line) lines)))
-        (when (< column (length line-text))
-          (let ((result '())
-                (state nil)
-                (escaped nil))
-            (loop for idx from column below (length line-text)
-                  for ch = (char line-text idx)
-                  do (cond
-                       (escaped
-                        (push ch result)
-                        (setf escaped nil))
-                       ((char= ch #\\)
-                        (push ch result)
-                        (setf escaped t))
-                       ;; Delimiters when not inside quoted symbol/string
-                       ((and (null state)
-                             (find ch '(#\Space #\Tab #\) #\( #\;) :test #'char=))
-                        (return (and result (coerce (nreverse result) 'string))))
-                       ;; String literal - read until closing quote
-                       ((and (null state) (char= ch #\"))
-                        (push ch result)
-                        (setf state :string))
-                       ((and (eq state :string) (char= ch #\"))
-                        (push ch result)
-                        (return (coerce (nreverse result) 'string)))
-                       ;; Escaped symbol with pipes - read until closing pipe
-                       ((and (null state) (char= ch #\|))
-                        (push ch result)
-                        (setf state :pipe))
-                       ((and (eq state :pipe) (char= ch #\|))
-                        (push ch result)
-                        (return (coerce (nreverse result) 'string)))
-                       (t
-                        (push ch result))))
-            (when result
-              (coerce (nreverse result) 'string))))))))
+  (unless (plusp line)
+    (return-from extract-symbol-source-at nil))
+  (let ((line-start 0))
+    (loop repeat (1- line)
+          for newline = (position #\Newline source-text :start line-start)
+          do (unless newline
+               (return-from extract-symbol-source-at nil))
+             (setf line-start (1+ newline)))
+    (let ((line-text (subseq source-text line-start
+                             (position #\Newline source-text :start line-start))))
+      (when (< column (length line-text))
+        (let ((result '())
+              (quote-delimiter nil)
+              (escaped nil))
+          (loop for idx from column below (length line-text)
+                for ch = (char line-text idx)
+                do (cond
+                     (escaped
+                      (push ch result)
+                      (setf escaped nil))
+                     ((char= ch #\\)
+                      (push ch result)
+                      (setf escaped t))
+                     ((and (null quote-delimiter)
+                           (find ch '(#\Space #\Tab #\) #\( #\;) :test #'char=))
+                      (return))
+                     ((and (null quote-delimiter)
+                           (find ch '(#\" #\|) :test #'char=))
+                      (push ch result)
+                      (setf quote-delimiter ch))
+                     ((eql ch quote-delimiter)
+                      (push ch result)
+                      (return))
+                     (t
+                      (push ch result))))
+          (when result
+            (coerce (nreverse result) 'string)))))))
 
 (defun get-source-text-for-expr (expr position-map source-text)
   "Extract original source text for EXPR using POSITION-MAP and SOURCE-TEXT."
@@ -227,10 +226,10 @@ Returns one of :keyword, :qualified, :uninterned, :bare, :string-literal, or :un
   (let ((expr (parser:form-expr form)))
     (cond
       ((defpackage-form-p expr)
-       (let ((source-text (uiop:read-file-string file)))
+       (let ((source-text (base:file-source-text file)))
          (check-defpackage-form expr form file rule source-text (parser:form-position-map form))))
       ((in-package-form-p expr)
-       (let ((source-text (uiop:read-file-string file))
+       (let ((source-text (base:file-source-text file))
              (position-map (parser:form-position-map form)))
          (check-symbol-interned (second expr) "in-package"
                                 position-map source-text form file rule)))
@@ -254,11 +253,8 @@ in the package's source code."))
   "Check for unused local nicknames in defpackage/define-package forms."
   (let ((expr (parser:form-expr form)))
     (when (defpackage-form-p expr)
-      ;; This is a defpackage form
-      ;; Re-parse file to get all forms (we need forms after this defpackage)
-      (let* ((text (uiop:read-file-string file))
-             (all-forms (nth-value 0 (parser:parse-forms text file)))
-             ;; Find defpackage by line/column since we're re-parsing
+      (let* ((text (base:file-source-text file))
+             (all-forms (base:file-source-forms file text))
              (defpkg-line (parser:form-line form))
              (defpkg-col (parser:form-column form))
              (defpkg-pos (position-if
@@ -405,8 +401,7 @@ Preserves comments, formatting, and structural close parens."
     (unless nickname
       (return-from base:make-fix nil))
 
-    ;; Re-parse to check if this is the last nickname
-    (let* ((all-forms (nth-value 0 (parser:parse-forms text file)))
+    (let* ((all-forms (base:file-source-forms file text))
            (defpkg-form (find-if
                          (lambda (f)
                            (let ((expr (parser:form-expr f)))
@@ -422,7 +417,7 @@ Preserves comments, formatting, and structural close parens."
         (return-from base:make-fix nil))
 
       (let* ((defpkg-expr (parser:form-expr defpkg-form))
-             (used-count (count-used-local-nicknames defpkg-expr text file))
+             (used-count (count-used-local-nicknames defpkg-expr all-forms))
              (violation-line (violation:violation-line violation))
              (violation-col (violation:violation-column violation)))
 
@@ -475,11 +470,8 @@ a package defined in one file is often entered by other files (issue #13)."
   "Check for unused imported symbols in defpackage/define-package forms."
   (let ((expr (parser:form-expr form)))
     (when (defpackage-form-p expr)
-      ;; This is a defpackage form
-      ;; Re-parse file to get all forms (we need forms after this defpackage)
-      (let* ((text (uiop:read-file-string file))
-             (all-forms (nth-value 0 (parser:parse-forms text file)))
-             ;; Find defpackage by line/column since we're re-parsing
+      (let* ((text (base:file-source-text file))
+             (all-forms (base:file-source-forms file text))
              (defpkg-line (parser:form-line form))
              (defpkg-col (parser:form-column form))
              (defpkg-pos (position-if
@@ -880,15 +872,13 @@ Returns the modified defpackage form, or NIL if symbol not found."
         (setf count (length (rest clause)))))
     count))
 
-(defun count-used-local-nicknames (defpackage-expr text file)
+(defun count-used-local-nicknames (defpackage-expr all-forms)
   "Count how many local nicknames in DEFPACKAGE-EXPR are actually used.
 Returns the count of USED nicknames."
   (let ((nicknames (extract-local-nicknames-with-exprs defpackage-expr)))
     (if (null nicknames)
         0
-        ;; Need to find code forms after in-package to check usage
-        (let* ((all-forms (nth-value 0 (parser:parse-forms text file)))
-               (defpkg-pos (position-if
+        (let* ((defpkg-pos (position-if
                             (lambda (f)
                               (defpackage-form-p (parser:form-expr f)))
                             all-forms))

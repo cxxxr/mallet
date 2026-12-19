@@ -13,6 +13,20 @@
   ()
   (:documentation "Parse-result client that returns string representations of symbols."))
 
+(defconstant +max-read-depth+ 128)
+(defvar *read-depth*)
+
+(define-condition read-depth-limit-exceeded (condition) ())
+
+(defmethod eclector.reader:read-maybe-nothing :around
+    ((client string-parse-result-client) input-stream eof-error-p eof-value)
+  (declare (ignore eof-error-p eof-value))
+  (when (and (= *read-depth* +max-read-depth+)
+             (eclector.reader:peek-char t input-stream nil))
+    (signal 'read-depth-limit-exceeded))
+  (let ((*read-depth* (1+ *read-depth*)))
+    (call-next-method)))
+
 (defmethod eclector.reader:interpret-symbol
     ((client string-parse-result-client) input-stream package-indicator symbol-name internp)
   "Return a string representation of a symbol without interning.
@@ -245,18 +259,16 @@ Returns a vector where element N is the character position of line N (0-based)."
      'vector)))
 
 (defun char-pos-to-line-column (char-pos line-starts)
-  "Convert character position CHAR-POS to (line . column).
-LINE-STARTS is a vector from BUILD-LINE-STARTS.
-Returns 1-based line and 0-based column."
-  (let ((line-count (length line-starts)))
-    (loop for line-num from 1 below line-count
-          for line-start = (aref line-starts line-num)
-          when (< char-pos line-start)
-            do (let ((prev-line-start (aref line-starts (1- line-num))))
-                 (return (values line-num (- char-pos prev-line-start))))
-          finally
-             (return (values line-count
-                             (- char-pos (aref line-starts (1- line-count))))))))
+  "Return the 1-based line and 0-based column for CHAR-POS as two values.
+LINE-STARTS is a vector from BUILD-LINE-STARTS."
+  (let ((low 0)
+        (high (length line-starts)))
+    (loop while (< (1+ low) high)
+          for mid = (floor (+ low high) 2)
+          do (if (< char-pos (aref line-starts mid))
+                 (setf high mid)
+                 (setf low mid)))
+    (values (1+ low) (- char-pos (aref line-starts low)))))
 
 (defun extract-source (text source)
   "Extract source text from TEXT using SOURCE range (start . end)."
@@ -534,7 +546,8 @@ enabling accurate violation reporting."
   (check-type text string)
   (check-type file pathname)
 
-  (let ((forms '())
+  (let ((*read-depth* 0)
+        (forms '())
         (parse-errors '())
         (client (make-instance 'string-parse-result-client))
         (stream (make-string-input-stream text))
@@ -639,7 +652,7 @@ enabling accurate violation reporting."
                                          :column column)
                           parse-errors)))
                 (return)))))
-      (storage-condition ()
+      ((or read-depth-limit-exceeded storage-condition) ()
         (push (make-instance 'parse-error-info
                              :message "Expression too deeply nested"
                              :file file
