@@ -4,6 +4,7 @@
    (#:base #:mallet/rules/base)
    (#:violation #:mallet/violation)
    (#:parser #:mallet/parser)
+   (#:suppression #:mallet/suppression)
    (#:pkg-exports #:mallet/rules/forms/package-exports))
   (:export #:interned-package-symbol-rule
            #:unused-local-nicknames-rule
@@ -247,7 +248,28 @@ Returns one of :keyword, :qualified, :uninterned, :bare, :string-literal, or :un
    :type :form)
   (:documentation "Rule to detect unused local nicknames in package definitions.
 Flags nicknames declared in :local-nicknames that are never referenced
-in the package's source code."))
+in the package's source code: the code after its in-package form in the
+defpackage's file and, in every .lisp file of the project, the code after an
+in-package form for the package."))
+
+(defun local-nickname-needed-p (nickname code-forms project-root package-name)
+  "Return true if the local NICKNAME is used as a package prefix in CODE-FORMS
+or, in a .lisp file of the project at PROJECT-ROOT, in code read in
+PACKAGE-NAME (after an in-package form for it): a package defined in one file
+is often entered by other files."
+  (or (find-nickname-references code-forms nickname)
+      (and project-root
+           (stringp package-name)
+           (pkg-exports:package-prefix-referenced-p
+            project-root package-name (base:symbol-name-from-string nickname)))))
+
+(defun defpackage-code-forms (defpkg-form all-forms)
+  "Return the forms after the first in-package form that follows DEFPKG-FORM
+in ALL-FORMS (the code of the package in the defpackage's file), or NIL."
+  (let* ((forms-after-defpkg (rest (member defpkg-form all-forms)))
+         (in-package-tail (member-if (lambda (f) (in-package-form-p (parser:form-expr f)))
+                                     forms-after-defpkg)))
+    (rest in-package-tail)))
 
 (defmethod base:check-form ((rule unused-local-nicknames-rule) form file)
   "Check for unused local nicknames in defpackage/define-package forms."
@@ -255,32 +277,22 @@ in the package's source code."))
     (when (defpackage-form-p expr)
       (let* ((text (base:file-source-text file))
              (all-forms (base:file-source-forms file text))
-             (defpkg-line (parser:form-line form))
-             (defpkg-col (parser:form-column form))
-             (defpkg-pos (position-if
-                          (lambda (f)
-                            (and (= (parser:form-line f) defpkg-line)
-                                 (= (parser:form-column f) defpkg-col)))
-                          all-forms))
-             (defpkg-form (when defpkg-pos (nth defpkg-pos all-forms)))
-             (forms-after-defpkg (when defpkg-pos (nthcdr (1+ defpkg-pos) all-forms)))
-             (in-package-pos (position-if
-                              (lambda (f)
-                                (let ((e (parser:form-expr f)))
-                                  (and (consp e)
-                                       (stringp (first e))
-                                       (base:symbol-matches-p (first e) "IN-PACKAGE"))))
-                              forms-after-defpkg))
-             (code-forms (when in-package-pos
-                           (nthcdr (1+ in-package-pos) forms-after-defpkg)))
+             (defpkg-form (find-if (lambda (f)
+                                     (and (= (parser:form-line f) (parser:form-line form))
+                                          (= (parser:form-column f) (parser:form-column form))))
+                                   all-forms))
+             (code-forms (when defpkg-form (defpackage-code-forms defpkg-form all-forms)))
              (position-map (when defpkg-form (parser:form-position-map defpkg-form))))
 
         ;; Only check if there's actual code after in-package (not a package-only file)
         (when code-forms
-          (let ((nicknames (extract-local-nicknames-with-exprs (parser:form-expr defpkg-form))))
+          (let* ((nicknames (extract-local-nicknames-with-exprs (parser:form-expr defpkg-form)))
+                 (package-name (second (parser:form-expr defpkg-form)))
+                 (project-root (when (and nicknames (stringp package-name))
+                                 (pkg-exports:find-project-root-for-file file))))
             (loop for (nickname package nick-expr) in nicknames
-                  for refs = (find-nickname-references code-forms nickname)
-                  when (zerop (length refs))
+                  unless (local-nickname-needed-p nickname code-forms
+                                                  project-root package-name)
                     collect (multiple-value-bind (line column)
                                 (if (and position-map nick-expr)
                                     (parser:find-position nick-expr position-map
@@ -391,9 +403,110 @@ Handles moving trailing close parens to previous line if needed."
          :end-line (1+ violation-line)
          :end-column 0))))
 
+(defun local-nickname-pairs (defpkg-form file all-forms)
+  "Return one plist per local nickname of DEFPKG-FORM: :line and :column of its
+pair, :first-p (the pair is the first of its :local-nicknames clause), :next
+(the plist of the pair after it in the clause) and :needed (the nickname is
+used, see LOCAL-NICKNAME-NEEDED-P)."
+  (let* ((expr (parser:form-expr defpkg-form))
+         (position-map (parser:form-position-map defpkg-form))
+         (code-forms (defpackage-code-forms defpkg-form all-forms))
+         (package-name (second expr))
+         (project-root (when (stringp package-name)
+                         (pkg-exports:find-project-root-for-file file)))
+         (result '()))
+    (dolist (clause (cddr expr))
+      (when (and (consp clause)
+                 (stringp (first clause))
+                 (string-equal (first clause) ":local-nicknames"))
+        (let ((previous nil))
+          (loop for pair in (rest clause)
+                for first-p = t then nil
+                do (when (and (consp pair) (= 2 (length pair)))
+                     (multiple-value-bind (line column)
+                         (if position-map
+                             (parser:find-position pair position-map nil nil)
+                             (values nil nil))
+                       (let ((plist (list :line line :column column :first-p first-p
+                                          :next nil
+                                          :needed (local-nickname-needed-p
+                                                   (first pair) code-forms
+                                                   project-root package-name))))
+                         (when previous
+                           (setf (getf previous :next) plist))
+                         (setf previous plist)
+                         (push plist result))))))))
+    (nreverse result)))
+
+(defun local-nickname-lines-disabled-p (text pairs rule)
+  "Return T if the line of one of PAIRS (see LOCAL-NICKNAME-PAIRS) is inside a
+; mallet:disable region of RULE in TEXT: its violation is not reported, so the
+nickname must be kept."
+  (let ((directives (suppression:parse-comment-directives text)))
+    (when directives
+      (let ((intervals (suppression:build-disable-intervals
+                        directives (1+ (count #\Newline text)))))
+        (some (lambda (pair)
+                (let ((line (getf pair :line)))
+                  (and line (suppression:line-disabled-p intervals (base:rule-name rule) line))))
+              pairs)))))
+
+(defun next-token-position (lines line column)
+  "Return the position (values line column) of the first character that is
+not whitespace at or after LINE/COLUMN of LINES, or NIL at the end of LINES."
+  (loop for current from line to (length lines)
+        for text = (nth (1- current) lines)
+        for start = (if (= current line) column 0)
+        for found = (when (<= start (length text))
+                      (position-if-not #'horizontal-whitespace-p text :start start))
+        when found
+          do (return-from next-token-position (values current found)))
+  nil)
+
+(defun pair-alone-on-line-p (line-text column end)
+  "Return T if only whitespace precedes COLUMN in LINE-TEXT and only closing
+parens, whitespace and a comment follow END."
+  (let* ((after (subseq line-text end))
+         (comment (base:find-comment-start after)))
+    (and (every #'horizontal-whitespace-p (subseq line-text 0 column))
+         (every (lambda (ch) (or (horizontal-whitespace-p ch) (char= ch #\))))
+                (subseq after 0 comment)))))
+
+(defun local-nickname-pair-fix (lines pair end-line end)
+  "Return the fix removing the nickname PAIR (see LOCAL-NICKNAME-PAIRS), which
+ends at END-LINE/END of LINES, when it shares its line with other code.
+
+When the pair is the first of its clause and the next pair is kept, the pair
+and the whitespace after it are deleted, so that the next pair takes its place
+\(`(:local-nicknames (:x :cl)` + newline + `(:y :cl))` becomes
+`(:local-nicknames (:y :cl))`).  Otherwise the pair and the whitespace before
+it are deleted, as for an imported symbol (see TOKEN-DELETION-FIX): a fix never
+reaches past the gap before its pair and the pair, so the fixes of several
+pairs of one clause do not overlap."
+  (let ((line (getf pair :line))
+        (column (getf pair :column))
+        (next (getf pair :next)))
+    (multiple-value-bind (next-line next-column) (next-token-position lines end-line end)
+      (if (and (getf pair :first-p)
+               next
+               (getf next :needed)
+               next-line
+               (eql next-line (getf next :line))
+               (eql next-column (getf next :column)))
+          (violation:make-violation-fix :type :delete-range
+                                        :start-line line
+                                        :start-column column
+                                        :end-line next-line
+                                        :end-column next-column)
+          (token-deletion-fix lines line column end-line end)))))
+
 (defmethod base:make-fix ((rule unused-local-nicknames-rule) text file violation)
-  "Generate minimal fix for unused local nickname - remove just that line.
-Preserves comments, formatting, and structural close parens."
+  "Generate minimal fix for an unused local nickname.
+When no nickname of the defpackage is used, the :local-nicknames clause is
+deleted.  Otherwise a pair alone on its line is deleted with its line; a pair
+that shares its line with other code (the clause keyword or another pair) is
+deleted alone (see LOCAL-NICKNAME-PAIR-FIX).  Preserves comments, formatting,
+and structural close parens."
   (check-type text string)
 
   ;; Extract the unused nickname from the violation message
@@ -416,29 +529,38 @@ Preserves comments, formatting, and structural close parens."
       (unless defpkg-form
         (return-from base:make-fix nil))
 
-      (let* ((defpkg-expr (parser:form-expr defpkg-form))
-             (used-count (count-used-local-nicknames defpkg-expr all-forms))
+      (let* ((pairs (local-nickname-pairs defpkg-form file all-forms))
              (violation-line (violation:violation-line violation))
-             (violation-col (violation:violation-column violation)))
+             (violation-col (violation:violation-column violation))
+             (pair (find-if (lambda (p)
+                              (and (eql (getf p :line) violation-line)
+                                   (eql (getf p :column) violation-col)))
+                            pairs))
+             (lines (uiop:split-string text :separator '(#\Newline))))
+        (unless pair
+          (return-from base:make-fix nil))
 
         (cond
-          ;; All nicknames unused: delete entire clause
-          ;; All violations get the same fix; fixer will deduplicate
-          ((zerop used-count)
+          ;; All nicknames unused (and none kept by a disable region): delete
+          ;; the entire clause.  All violations get the same fix; the fixer
+          ;; deduplicates.
+          ((and (notany (lambda (p) (getf p :needed)) pairs)
+                (not (local-nickname-lines-disabled-p text pairs rule)))
            (find-local-nicknames-clause-line-range text violation-line))
 
           (t
            (multiple-value-bind (end-line end-col)
                (base:find-expression-end-position text violation-line violation-col)
-             (if (and end-line end-col (= violation-line end-line))
-                 (make-single-line-deletion-fix
-                  (uiop:split-string text :separator '(#\Newline))
-                  violation-line
-                  end-col)
-                 (violation:make-violation-fix
-                  :type :delete-lines
-                  :start-line violation-line
-                  :end-line violation-line)))))))))
+             (cond
+               ((null end-line) nil)
+               ;; Alone on its line: delete the line
+               ((and (= violation-line end-line)
+                     (pair-alone-on-line-p (nth (1- violation-line) lines)
+                                           violation-col end-col))
+                (make-single-line-deletion-fix lines violation-line end-col))
+               ;; Shares its line with other code, or spans several lines
+               (t
+                (local-nickname-pair-fix lines pair end-line end-col))))))))))
 
 ;;; Unused Imported Symbols Rule
 
@@ -551,7 +673,15 @@ a package defined in one file is often entered by other files (issue #13)."
 
 (defun import-symbol-deletion-fix (lines line column)
   "Return a :delete-range fix removing the symbol token at LINE/COLUMN of LINES
-together with the whitespace that separates it from the previous token.
+together with the whitespace that separates it from the previous token
+\(see TOKEN-DELETION-FIX)."
+  (token-deletion-fix lines line column
+                      line (find-symbol-end-column (nth (1- line) lines) column)))
+
+(defun token-deletion-fix (lines line column end-line end)
+  "Return a :delete-range fix removing the token (a symbol or a list) from
+LINE/COLUMN to END-LINE/END of LINES together with the whitespace that
+separates it from the previous token.
 
 Each fix deletes only the gap before its token and the token itself, so the
 fixes computed for several symbols of one clause never overlap and can all be
@@ -560,14 +690,14 @@ a comment) then follows the previous token.  When the previous line ends with
 a comment, the gap cannot be deleted (the code after the token would become
 part of the comment): only the token is deleted, or, when nothing follows it
 on its line, the token's line is joined to the end of the comment."
-  (let* ((line-text (nth (1- line) lines))
-         (end (find-symbol-end-column line-text column))
-         (rest-blank-p (every #'horizontal-whitespace-p (subseq line-text end))))
+  (let ((line-text (nth (1- line) lines))
+        (rest-blank-p (every #'horizontal-whitespace-p
+                             (subseq (nth (1- end-line) lines) end))))
     (flet ((range (start-line start-column)
              (violation:make-violation-fix :type :delete-range
                                            :start-line start-line
                                            :start-column start-column
-                                           :end-line line
+                                           :end-line end-line
                                            :end-column end)))
       ;; Find the previous non-whitespace character: PREV-LINE / PREV-COLUMN
       (let ((prev-line line)
@@ -871,34 +1001,6 @@ Returns the modified defpackage form, or NIL if symbol not found."
                  (string-equal (first clause) ":local-nicknames"))
         (setf count (length (rest clause)))))
     count))
-
-(defun count-used-local-nicknames (defpackage-expr all-forms)
-  "Count how many local nicknames in DEFPACKAGE-EXPR are actually used.
-Returns the count of USED nicknames."
-  (let ((nicknames (extract-local-nicknames-with-exprs defpackage-expr)))
-    (if (null nicknames)
-        0
-        (let* ((defpkg-pos (position-if
-                            (lambda (f)
-                              (defpackage-form-p (parser:form-expr f)))
-                            all-forms))
-               (forms-after-defpkg (when defpkg-pos (nthcdr (1+ defpkg-pos) all-forms)))
-               (in-package-pos (position-if
-                                (lambda (f)
-                                  (let ((e (parser:form-expr f)))
-                                    (and (consp e)
-                                         (stringp (first e))
-                                         (base:symbol-matches-p (first e) "IN-PACKAGE"))))
-                                forms-after-defpkg))
-               (code-forms (when in-package-pos
-                             (nthcdr (1+ in-package-pos) forms-after-defpkg))))
-          (if (null code-forms)
-              0  ; No code after in-package, so no nicknames used
-              ;; Count how many nicknames are used
-              (count-if (lambda (nick-tuple)
-                          (let ((nickname (first nick-tuple)))
-                            (plusp (length (find-nickname-references code-forms nickname)))))
-                        nicknames))))))
 
 (defun is-last-nickname-line-p (text violation-line)
   "Check if VIOLATION-LINE is the last nickname in the :local-nicknames clause.

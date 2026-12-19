@@ -4,16 +4,55 @@
    (#:rules #:mallet/rules)
    (#:parser #:mallet/parser)
    (#:violation #:mallet/violation)
-   (#:fixer #:mallet/fixer)))
+   (#:config #:mallet/config)
+   (#:engine #:mallet/engine)
+   (#:fixer #:mallet/fixer)
+   (#:pkg-exports #:mallet/rules/forms/package-exports)))
 (in-package #:mallet/tests/rules/unused-local-nicknames)
 
+(defun write-project-file (dir name content)
+  "Write CONTENT to the file NAME under DIR and return its pathname."
+  (let ((path (merge-pathnames name dir)))
+    (ensure-directories-exist path)
+    (with-open-file (out path :direction :output :if-exists :supersede)
+      (write-string content out))
+    path))
+
+(defun call-with-test-project (files function)
+  "Call FUNCTION with the pathnames of FILES, a list of (name content), written
+in a fresh temporary project directory (marked as a project root by .git/, so
+that the cross-file index scans only these files).  The directory and the
+project caches are removed afterwards."
+  (let ((dir (uiop:ensure-directory-pathname
+              (merge-pathnames (format nil "mallet-unused-nicknames-~36R/" (random (expt 36 8)))
+                               (uiop:temporary-directory)))))
+    (ensure-directories-exist (merge-pathnames ".git/" dir))
+    (pkg-exports:clear-package-export-cache)
+    (unwind-protect
+         (apply function
+                (mapcar (lambda (file) (write-project-file dir (first file) (second file)))
+                        files))
+      (pkg-exports:clear-package-export-cache)
+      (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))
+
 (defmacro with-test-file ((tmpfile-var code) &body body)
-  "Helper macro to create temporary file with CODE and clean up after."
-  `(uiop:with-temporary-file (:stream stream :pathname ,tmpfile-var
-                              :type "lisp" :keep t)
-     (write-string ,code stream)
-     (finish-output stream)
-     ,@body))
+  "Run BODY with TMPFILE-VAR bound to a file containing CODE, alone in a fresh
+temporary project."
+  `(call-with-test-project (list (list "test.lisp" ,code))
+                           (lambda (,tmpfile-var) ,@body)))
+
+(defun lint-nicknames (file)
+  "Lint FILE with unused-local-nicknames only; return the violations."
+  (engine:lint-file file
+                    :config (config:make-config
+                             :rules (list (make-instance 'rules:unused-local-nicknames-rule)))))
+
+(defun fix-nicknames (file)
+  "Lint FILE with unused-local-nicknames only, apply the fixes and return the
+new text of FILE."
+  (fixer:apply-fixes-to-file file (remove-if-not #'violation:violation-fix
+                                                 (lint-nicknames file)))
+  (uiop:read-file-string file))
 
 (deftest unused-local-nicknames-valid
   (testing "Valid: all local nicknames are used (defpackage)"
@@ -591,3 +630,244 @@
                       t)
                   (error () nil))
                 "Fixed file should be parseable")))))))
+
+;;; Issue #22: --fix of a nickname that shares its line with other code
+
+(deftest unused-local-nicknames-autofix-shared-line
+  (testing "First nickname of a multi-line clause: the next nickname takes its place"
+    (with-test-file (file "(defpackage :p
+  (:use :cl)
+  (:local-nicknames (:x :cl)
+                    (:y :cl))
+  (:export #:f))
+(in-package :p)
+(defun f () (y:car nil))
+")
+      (ok (equal (fix-nicknames file)
+                 "(defpackage :p
+  (:use :cl)
+  (:local-nicknames (:y :cl))
+  (:export #:f))
+(in-package :p)
+(defun f () (y:car nil))
+"))))
+
+  (testing "First nickname of a clause of three: the others keep their alignment"
+    (with-test-file (file "(defpackage :p
+  (:use :cl)
+  (:local-nicknames (:x :cl)
+                    (:y :cl)
+                    (:z :cl)))
+(in-package :p)
+(defun f () (y:car (z:car nil)))
+")
+      (ok (equal (fix-nicknames file)
+                 "(defpackage :p
+  (:use :cl)
+  (:local-nicknames (:y :cl)
+                    (:z :cl)))
+(in-package :p)
+(defun f () (y:car (z:car nil)))
+"))))
+
+  (testing "Nicknames on one line: only the unused pair is deleted"
+    (with-test-file (file "(defpackage :p
+  (:use :cl)
+  (:local-nicknames (:y :cl) (:x :cl)))
+(in-package :p)
+(defun f () (y:car nil))
+")
+      (ok (equal (fix-nicknames file)
+                 "(defpackage :p
+  (:use :cl)
+  (:local-nicknames (:y :cl)))
+(in-package :p)
+(defun f () (y:car nil))
+")))
+    (with-test-file (file "(defpackage :p
+  (:use :cl)
+  (:local-nicknames (:x :cl) (:y :cl)))
+(in-package :p)
+(defun f () (y:car nil))
+")
+      (ok (equal (fix-nicknames file)
+                 "(defpackage :p
+  (:use :cl)
+  (:local-nicknames (:y :cl)))
+(in-package :p)
+(defun f () (y:car nil))
+"))))
+
+  (testing "First two nicknames unused: both are deleted in one run"
+    (with-test-file (file "(defpackage :p
+  (:use :cl)
+  (:local-nicknames (:x :cl) (:w :cl)
+                    (:y :cl)))
+(in-package :p)
+(defun f () (y:car nil))
+")
+      (let ((result (fix-nicknames file)))
+        (ok (not (search "(:x" result)))
+        (ok (not (search "(:w" result)))
+        (ok (search "(:local-nicknames" result))
+        (ok (search "(:y :cl)))" result))
+        (ok (null (lint-nicknames file)) "Nothing left to fix")
+        (ok (= 3 (length (parser:parse-forms result file))) "The defpackage still reads"))))
+
+  (testing "A nickname after a comment line"
+    (with-test-file (file "(defpackage :p
+  (:use :cl)
+  (:local-nicknames (:y :cl) ; used
+                    (:x :cl)))
+(in-package :p)
+(defun f () (y:car nil))
+")
+      (let ((result (fix-nicknames file)))
+        (ok (not (search "(:x" result)))
+        (ok (search "; used" result))
+        (ok (= 3 (length (parser:parse-forms result file))) "The defpackage still reads")))))
+
+;;; Issue #23: nicknames used by other files of the package
+
+(defparameter *cross-file-defpackage*
+  "(defpackage :foo
+  (:use :cl)
+  (:local-nicknames (:a :alexandria)))
+(in-package :foo)
+
+(defun baz (x) x)
+")
+
+(deftest unused-local-nicknames-cross-file
+  (testing "Valid: nickname used only by another file in the package"
+    (call-with-test-project
+     (list (list "pkg.lisp" *cross-file-defpackage*)
+           (list "use.lisp" "(in-package :foo)
+
+(defun bar (x) (a:ensure-list x))
+"))
+     (lambda (pkg use)
+       (declare (ignore use))
+       (ok (null (lint-nicknames pkg))))))
+
+  (testing "Valid: the other file is in a subdirectory and names the package with a string"
+    (call-with-test-project
+     (list (list "pkg.lisp" *cross-file-defpackage*)
+           (list "src/use.lisp" "(in-package \"FOO\")
+(defun bar (x) (a::ensure-list x))
+"))
+     (lambda (pkg use)
+       (declare (ignore use))
+       (ok (null (lint-nicknames pkg))))))
+
+  (testing "Invalid: the other file uses the prefix in another package"
+    (call-with-test-project
+     (list (list "pkg.lisp" *cross-file-defpackage*)
+           (list "use.lisp" "(in-package :other)
+(defun bar (x) (a:ensure-list x))
+"))
+     (lambda (pkg use)
+       (declare (ignore use))
+       (ok (= 1 (length (lint-nicknames pkg)))))))
+
+  (testing "Invalid: the other file only writes the name, not the prefix"
+    (call-with-test-project
+     (list (list "pkg.lisp" *cross-file-defpackage*)
+           (list "use.lisp" "(in-package :foo)
+(defun bar (x) (list 'a :a x))
+"))
+     (lambda (pkg use)
+       (declare (ignore use))
+       (ok (= 1 (length (lint-nicknames pkg)))))))
+
+  (testing "--fix keeps the nickname used by another file and removes the unused one"
+    (call-with-test-project
+     (list (list "pkg.lisp" "(defpackage :foo
+  (:use :cl)
+  (:local-nicknames (:a :alexandria)
+                    (:u :uiop)))
+(in-package :foo)
+
+(defun baz (x) x)
+")
+           (list "use.lisp" "(in-package :foo)
+
+(defun bar (x) (a:ensure-list x))
+"))
+     (lambda (pkg use)
+       (declare (ignore use))
+       (let ((result (fix-nicknames pkg)))
+         (ok (search "(:a :alexandria)" result) "Used by use.lisp: kept")
+         (ok (not (search ":uiop" result)) "Unused: removed"))))))
+
+;;; Issue #24: ; mallet:disable inside the defpackage
+
+(deftest unused-local-nicknames-disable-region
+  (testing "Disabled clause with a used nickname"
+    (with-test-file (file "(defpackage :q
+  (:use :cl)
+  ;; mallet:disable unused-local-nicknames
+  (:local-nicknames (:y :cl) (:x :cl))
+  ;; mallet:enable unused-local-nicknames
+  )
+(in-package :q)
+(defun a () (y:car nil))
+")
+      (ok (null (lint-nicknames file)))))
+
+  (testing "Disabled clause written over two lines, unused nickname first"
+    (with-test-file (file "(defpackage :q
+  (:use :cl)
+  ;; mallet:disable unused-local-nicknames
+  (:local-nicknames (:x :cl)
+                    (:y :cl))
+  ;; mallet:enable unused-local-nicknames
+  )
+(in-package :q)
+(defun a () (y:car nil))
+")
+      (ok (null (lint-nicknames file)))))
+
+  (testing "Disabled clause with only the unused nickname"
+    (with-test-file (file "(defpackage :q
+  (:use :cl)
+  ;; mallet:disable unused-local-nicknames
+  (:local-nicknames (:x :cl))
+  ;; mallet:enable unused-local-nicknames
+  )
+(in-package :q)
+(defun a () (car nil))
+")
+      (ok (null (lint-nicknames file)))))
+
+  (testing "Only the nickname inside the region is suppressed"
+    (with-test-file (file "(defpackage :q
+  (:use :cl)
+  (:local-nicknames
+   ;; mallet:disable unused-local-nicknames
+   (:x :cl)
+   ;; mallet:enable unused-local-nicknames
+   (:z :cl)
+   (:y :cl)))
+(in-package :q)
+(defun a () (y:car nil))
+")
+      (let ((violations (lint-nicknames file)))
+        (ok (= 1 (length violations)))
+        (ok (search "':z'" (violation:violation-message (first violations)))))))
+
+  (testing "--fix keeps a disabled nickname when no nickname is used"
+    (with-test-file (file "(defpackage :q
+  (:use :cl)
+  (:local-nicknames
+   ;; mallet:disable unused-local-nicknames
+   (:x :cl)
+   ;; mallet:enable unused-local-nicknames
+   (:z :cl)))
+(in-package :q)
+(defun a () (car nil))
+")
+      (let ((result (fix-nicknames file)))
+        (ok (search "(:x :cl)" result) "Disabled: kept")
+        (ok (not (search "(:z :cl)" result)) "Unused: removed")
+        (ok (= 3 (length (parser:parse-forms result file))) "The defpackage still reads")))))

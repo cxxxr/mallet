@@ -91,59 +91,14 @@ Returns updated violations list."
             (nconc violations (check-form-safely rule form file)))))
   violations)
 
-(defun build-disable-intervals (directives last-line)
-  "Build a list of (rule-keyword start-line end-line) intervals from DIRECTIVES.
-
-   DIRECTIVES is the sorted list returned by PARSE-COMMENT-DIRECTIVES.
-   LAST-LINE is the last line number in the file (for unclosed :disable regions).
-
-   For each :disable directive at line S with no matching :enable, the interval
-   extends from S to LAST-LINE. Nested :disable/:enable for the same rule are
-   handled by tracking the nesting depth.
-
-   Returns a hash table mapping rule keywords to lists of (start . end) conses."
-  (let ((open-starts (make-hash-table :test 'eq))   ; rule -> list of start lines
-        (intervals (make-hash-table :test 'eq)))     ; rule -> list of (start . end)
-    (dolist (directive directives)
-      (destructuring-bind (d-line d-type d-rules d-reason) directive
-        (declare (ignore d-reason))
-        (when (member d-type '(:disable :enable))
-          (dolist (rule d-rules)
-            (ecase d-type
-              (:disable
-               (push d-line (gethash rule open-starts nil)))
-              (:enable
-               (let ((starts (gethash rule open-starts nil)))
-                 (when starts
-                   (push (cons (first starts) (1- d-line))
-                         (gethash rule intervals nil))
-                   (setf (gethash rule open-starts) (rest starts))))))))))
-    ;; Close any unclosed :disable regions — they extend to EOF
-    (maphash (lambda (rule starts)
-               (dolist (start starts)
-                 (push (cons start last-line)
-                       (gethash rule intervals nil))))
-             open-starts)
-    intervals))
-
 (defun violation-in-disabled-interval-p (violation intervals)
   "Return T if VIOLATION's line falls within a disabled interval for its rule.
 
-   INTERVALS is the hash table built by BUILD-DISABLE-INTERVALS, mapping rule keywords
-   to lists of (start . end) conses."
-  (let* ((rule (violation:violation-rule violation))
-         (line (violation:violation-line violation))
-         (rule-intervals (gethash rule intervals nil)))
-    (or (some (lambda (interval)
-                (and (>= line (car interval))
-                     (<= line (cdr interval))))
-              rule-intervals)
-        ;; Also check :all-rules intervals
-        (let ((all-intervals (gethash :all intervals nil)))
-          (some (lambda (interval)
-                  (and (>= line (car interval))
-                       (<= line (cdr interval))))
-                all-intervals)))))
+   INTERVALS is the hash table built by SUPPRESSION:BUILD-DISABLE-INTERVALS, mapping
+   rule keywords to lists of (start . end) conses."
+  (suppression:line-disabled-p intervals
+                               (violation:violation-rule violation)
+                               (violation:violation-line violation)))
 
 (defun filter-text-token-violations (violations directives state last-line rules)
   "Filter text/token VIOLATIONS using comment :disable/:enable DIRECTIVES.
@@ -163,7 +118,7 @@ Returns updated violations list."
    Returns the filtered violations list."
   (when (null directives)
     (return-from filter-text-token-violations violations))
-  (let ((intervals (build-disable-intervals directives last-line))
+  (let ((intervals (suppression:build-disable-intervals directives last-line))
         ;; Map each :disable directive to a suppression ID for stale tracking
         (directive-ids (make-hash-table :test 'equal)))  ; (rule . line) -> id
     ;; Register each :disable directive in state for stale tracking.
@@ -530,7 +485,14 @@ If ignored-p is T, the file was ignored and violations will be NIL."
               ;; Used for both comment :suppress and declaim suppress-next directives.
               (pending-suppress-records nil)
               (stale-suppress-entries nil)
-              (prev-end-line 0))
+              (prev-end-line 0)
+              ;; Lines disabled by ; mallet:disable / ; mallet:enable comments.
+              ;; The region state above applies only directives found between
+              ;; top-level forms; a region opened or closed inside a form (for
+              ;; example around one clause of a defpackage) is applied to the
+              ;; form's violations by their lines, as for text/token rules.
+              (disable-intervals (suppression:build-disable-intervals
+                                  all-directives last-line)))
 
           (dolist (form forms)
             (let ((form-start-line (parser:form-line form))
@@ -632,6 +594,12 @@ If ignored-p is T, the file was ignored and violations will be NIL."
                                    (nconc form-violations
                                           (process-single-form
                                             synthetic cl-only-rules file file-type nil))))))))
+
+                   ;; Drop violations on lines inside a :disable region
+                   (setf form-violations
+                         (remove-if (lambda (v)
+                                      (violation-in-disabled-interval-p v disable-intervals))
+                                    form-violations))
 
                    ;; Filter violations against pending :suppress records.
                    ;; Include text/token violations within this form's line range so

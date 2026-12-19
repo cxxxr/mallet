@@ -9,6 +9,7 @@
            #:clear-package-export-cache
            #:test-package-p
            #:package-symbol-referenced-p
+           #:package-prefix-referenced-p
            #:find-project-root-for-file))
 (in-package #:mallet/rules/forms/package-exports)
 
@@ -140,24 +141,38 @@ Tries rg, then grep, then UIOP directory traversal as fallback."
       (when (base:defpackage-uses-test-framework-p (cddr expr))
         (setf (gethash pkg-name test-packages) t)))))
 
-(defun index-symbol-names (expr names)
+(defun symbol-package-prefix (str)
+  "Return the package prefix written in the symbol string STR (\"A:FOO\" or
+\"A::FOO\" => \"A\"), UPPERCASE, or NIL when STR has none (keywords included)."
+  (let ((colon (position #\: str)))
+    (when (and colon (plusp colon))
+      (string-upcase (subseq str 0 colon)))))
+
+(defun index-symbol-names (expr names prefixes)
   "Record in the hash-table NAMES every symbol name written in EXPR,
-normalized (package prefix stripped, UPPERCASE)."
+normalized (package prefix stripped, UPPERCASE), and in the hash-table PREFIXES
+every package prefix written in EXPR (UPPERCASE)."
   (base:traverse-expr expr
                       (lambda (e)
                         (when (stringp e)
-                          (setf (gethash (normalize-name e) names) t)))))
+                          (setf (gethash (normalize-name e) names) t)
+                          (let ((prefix (symbol-package-prefix e)))
+                            (when prefix
+                              (setf (gethash prefix prefixes) t)))))))
 
 (defun build-exports-index (project-root)
   "Scan all .lisp files under PROJECT-ROOT and return a list
-  (exports-index test-packages references-index) of hash-tables keyed by
-  UPPERCASE package-name strings.
+  (exports-index test-packages references-index prefixes-index) of hash-tables
+  keyed by UPPERCASE package-name strings.
 REFERENCES-INDEX maps a package name to the set of symbol names (package prefix
 stripped, UPPERCASE) written in the forms read in that package: the forms that
-follow an (in-package NAME) form, up to the next in-package form of their file."
+follow an (in-package NAME) form, up to the next in-package form of their file.
+PREFIXES-INDEX maps a package name to the set of package prefixes (UPPERCASE)
+written in those forms, such as the local nicknames they use."
   (let ((index (make-hash-table :test 'equal))
         (test-packages (make-hash-table :test 'equal))
         (references (make-hash-table :test 'equal))
+        (prefixes (make-hash-table :test 'equal))
         (files (collect-lisp-files project-root)))
     (dolist (file files)
       (let ((text (handler-case (uiop:read-file-string file)
@@ -165,9 +180,10 @@ follow an (in-package NAME) form, up to the next in-package form of their file."
         (when text
           (let ((forms (handler-case (parser:parse-forms text file)
                          (error () nil)))
-                ;; Symbol-name set of the package the file is in, once it
-                ;; has entered one with in-package
-                (current-names nil))
+                ;; Symbol-name and prefix sets of the package the file is
+                ;; in, once it has entered one with in-package
+                (current-names nil)
+                (current-prefixes nil))
             (dolist (form forms)
               (let* ((expr (parser:form-expr form))
                      (in-package (in-package-name expr)))
@@ -176,22 +192,27 @@ follow an (in-package NAME) form, up to the next in-package form of their file."
                    (setf current-names
                          (or (gethash in-package references)
                              (setf (gethash in-package references)
+                                   (make-hash-table :test 'equal)))
+                         current-prefixes
+                         (or (gethash in-package prefixes)
+                             (setf (gethash in-package prefixes)
                                    (make-hash-table :test 'equal)))))
                   (t
                    (when (defpackage-or-define-package-p expr)
                      (index-defpackage expr index test-packages))
                    (when current-names
-                     (index-symbol-names expr current-names))))))))))
-    (list index test-packages references)))
+                     (index-symbol-names expr current-names current-prefixes))))))))))
+    (list index test-packages references prefixes)))
 
 ;;; Cache
 
 (defvar *export-cache* (make-hash-table :test 'equal)
   "Cache mapping project-root namestring to a list
-(exports-index test-packages references-index).")
+(exports-index test-packages references-index prefixes-index).")
 
 (defun get-project-data (project-root)
-  "Return the cached list (exports-index test-packages references-index) for
+  "Return the cached list (exports-index test-packages references-index
+prefixes-index) for
 PROJECT-ROOT, building and caching it if necessary."
   (let ((key (namestring (uiop:ensure-directory-pathname project-root))))
     (or (gethash key *export-cache*)
@@ -246,6 +267,19 @@ Results are cached per project-root; call CLEAR-PACKAGE-EXPORT-CACHE to invalida
          (names (gethash (normalize-name (string package-name)) index)))
     (and names
          (gethash (normalize-name (string symbol-name)) names)
+         t)))
+
+(defun package-prefix-referenced-p (project-root package-name prefix)
+  "Return T if a .lisp file in the project at PROJECT-ROOT writes a symbol
+qualified with the package prefix PREFIX (PREFIX:NAME or PREFIX::NAME) in code
+read in PACKAGE-NAME (after an in-package form for that package), as a local
+nickname of the package is used.  PREFIX may be written #:a, :a or a.
+All comparisons are case-insensitive.
+Results are cached per project-root; call CLEAR-PACKAGE-EXPORT-CACHE to invalidate."
+  (let* ((index (fourth (get-project-data project-root)))
+         (prefixes (gethash (normalize-name (string package-name)) index)))
+    (and prefixes
+         (gethash (normalize-name (string prefix)) prefixes)
          t)))
 
 ;;; Project root detection
