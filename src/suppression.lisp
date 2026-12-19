@@ -28,6 +28,8 @@
            #:extract-suppress-next-rules
            ;; Comment directive parsing
            #:parse-comment-directives
+           #:build-disable-intervals
+           #:line-disabled-p
            ;; Suppression registration and stale detection
            #:register-suppression
            #:mark-suppression-used
@@ -790,3 +792,49 @@
                                                      rule-strings)))
                                    (push (list line-number type rules reason) result)))))))))))))
     (sort result #'< :key #'first)))
+
+;;; Disable intervals of comment directives
+
+(defun build-disable-intervals (directives last-line)
+  "Build the disabled line intervals of the comment :disable/:enable DIRECTIVES.
+
+   DIRECTIVES is the sorted list returned by PARSE-COMMENT-DIRECTIVES.
+   LAST-LINE is the last line number in the file (for unclosed :disable regions).
+
+   For each :disable directive at line S with no matching :enable, the interval
+   extends from S to LAST-LINE. Nested :disable/:enable for the same rule are
+   handled by tracking the nesting depth.
+
+   Returns a hash table mapping rule keywords to lists of (start . end) conses."
+  (let ((open-starts (make-hash-table :test 'eq))   ; rule -> list of start lines
+        (intervals (make-hash-table :test 'eq)))     ; rule -> list of (start . end)
+    (dolist (directive directives)
+      (destructuring-bind (d-line d-type d-rules d-reason) directive
+        (declare (ignore d-reason))
+        (when (member d-type '(:disable :enable))
+          (dolist (rule d-rules)
+            (ecase d-type
+              (:disable
+               (push d-line (gethash rule open-starts nil)))
+              (:enable
+               (let ((starts (gethash rule open-starts nil)))
+                 (when starts
+                   (push (cons (first starts) (1- d-line))
+                         (gethash rule intervals nil))
+                   (setf (gethash rule open-starts) (rest starts))))))))))
+    ;; Close any unclosed :disable regions — they extend to EOF
+    (maphash (lambda (rule starts)
+               (dolist (start starts)
+                 (push (cons start last-line)
+                       (gethash rule intervals nil))))
+             open-starts)
+    intervals))
+
+(defun line-disabled-p (intervals rule line)
+  "Return T if LINE falls within a disabled interval of RULE (or of :all).
+INTERVALS is the hash table built by BUILD-DISABLE-INTERVALS."
+  (flet ((inside-p (interval)
+           (<= (car interval) line (cdr interval))))
+    (and (or (some #'inside-p (gethash rule intervals nil))
+             (some #'inside-p (gethash :all intervals nil)))
+         t)))
