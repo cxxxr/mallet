@@ -139,11 +139,21 @@ the sign: T for #+ and NIL for #- (Eclector inverts the value for #-)."
     (:unknown (not (eq *reader-conditional-sign* :minus)))))
 
 (defmethod eclector.reader:evaluate-expression ((client string-parse-result-client) expression)
-  "Handle read-time evaluation (#. reader macro).
-Returns a placeholder list since we cannot evaluate expressions with string-based symbols.
-Returns a list to ensure it can be safely processed by recursive form-checking code."
-  (declare (ignore expression))
-  '(:read-time-eval-placeholder))
+  "Handle read-time evaluation (#. reader macro) without evaluating anything.
+Returns the list (:READ-TIME-EVAL-PLACEHOLDER EXPRESSION): the expression
+cannot be evaluated (its symbols are strings), but it is kept so that the
+symbols written in it count as uses (an imported symbol or a local nickname
+used only in #.(...) is used)."
+  (list :read-time-eval-placeholder expression))
+
+(defmethod eclector.reader:state-value ((client string-parse-result-client)
+                                        (aspect (eql '*read-eval*)))
+  "Let the reader read #.(...) for this client.
+PARSE-FORMS binds CL:*READ-EVAL* to NIL, which made Eclector signal an error at
+#. and the whole top-level form was skipped, so none of its symbols counted as
+uses (issue #26).  Reading #. is safe for this client: EVALUATE-EXPRESSION
+above never evaluates the expression."
+  t)
 
 (defmethod eclector.reader:call-reader-macro :around ((client string-parse-result-client) input-stream char readtable)
   "Wrap reader macro calls to handle unknown reader macros gracefully.

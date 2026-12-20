@@ -75,3 +75,27 @@
           "trailing-whitespace rule must still report a violation")
       (ok (>= (length fn-violations) 1)
           "missing-final-newline rule must still report a violation"))))
+
+;;; Path 3: #. read by Eclector itself (issue #26)
+;;
+;; Eclector reads #.(...) for the parser's client so that the top-level form
+;; holding it is kept, but EVALUATE-EXPRESSION never evaluates the expression.
+
+(deftest read-eval-form-kept-but-not-evaluated
+  (testing "#.(...) in a form: the form is read, the expression is not evaluated"
+    (let ((*rce-sentinel* nil))
+      (multiple-value-bind (forms errors)
+          (parser:parse-forms
+           "(defun f (x)
+  (if (flatten x)
+      nil
+      (let ((n #.(setf mallet/tests/parser/read-eval-security::*rce-sentinel* t)))
+        n)))
+(defun g () 1)"
+           #p"/tmp/test-rce-path3.lisp")
+        (ok (not *rce-sentinel*)
+            "sentinel must remain nil: the #. form must not execute")
+        (ok (null errors) "No parse error")
+        (ok (= 2 (length forms)) "Both top-level forms are read")
+        (ok (equal "CURRENT:defun" (first (parser:form-expr (first forms))))
+            "The form holding #. is read as a whole")))))

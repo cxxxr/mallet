@@ -871,3 +871,17 @@ new text of FILE."
         (ok (search "(:x :cl)" result) "Disabled: kept")
         (ok (not (search "(:z :cl)" result)) "Unused: removed")
         (ok (= 3 (length (parser:parse-forms result file))) "The defpackage still reads")))))
+
+;;; Issue #26: a top-level form that holds #. was skipped
+
+(deftest unused-local-nicknames-read-time-eval
+  (testing "Nicknames used in a form that holds #., or inside #.(...), count as uses"
+    (with-test-file (file "(defpackage :q
+  (:use :cl)
+  (:local-nicknames (:a :alexandria) (:u :uiop)))
+(in-package :q)
+
+(defun f (x)
+  (list (a:flatten x) #.(length (u:getenv \"X\"))))
+")
+      (ok (null (lint-nicknames file))))))
