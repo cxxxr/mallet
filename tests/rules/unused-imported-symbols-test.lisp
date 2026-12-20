@@ -472,3 +472,33 @@ apply the fixes with the fixer and return
            (ok (search "#:ensure-list" result) "Used by use.lisp: kept")
            (ok (search "#:flatten" result) "Used by pkg.lisp: kept")
            (ok (not (search "iota" result)) "Unused: removed")))))))
+
+;;; Issue #26: a top-level form that holds #. was skipped
+
+(deftest unused-imported-symbols-read-time-eval
+  (testing "Symbols of a form that holds #. count as uses"
+    (with-test-file (file "(defpackage :q
+  (:use :cl)
+  (:import-from :alexandria :ensure-list :flatten))
+(in-package :q)
+
+(defun f (x)
+  (if (flatten x)
+      nil
+      (let ((n #.(char-code #\\1)))
+        n)))
+")
+      (let ((messages (unused-import-messages file)))
+        (ok (= 1 (length messages)))
+        (ok (search "ensure-list" (first messages)))
+        (ok (not (search "flatten" (first messages)))))))
+
+  (testing "A symbol used only inside #.(...) counts as a use"
+    (with-test-file (file "(defpackage :q
+  (:use :cl)
+  (:import-from :my-constants :+size+))
+(in-package :q)
+
+(defun f () (make-array #.+size+))
+")
+      (ok (null (unused-import-messages file))))))
