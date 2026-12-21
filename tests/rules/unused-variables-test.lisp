@@ -2289,3 +2289,82 @@ CODE, checked as the engine does, with the forms of CODE as the file's forms."
 (defun init (proto) (macrolet ((m () 1)) (m)))")))
       (ok (= 1 (length messages)))
       (ok (search "'proto'" (first messages))))))
+
+(defun reported-names (code)
+  "Return the sorted names reported by UNUSED-NAMES-IN-FILE for CODE."
+  (sort (mapcar (lambda (message)
+                  (let ((start (position #\' message)))
+                    (subseq message (1+ start) (position #\' message :start (1+ start)))))
+                (unused-names-in-file code))
+        #'string<))
+
+(deftest let-binding-named-quote
+  (testing "Valid: a variable read in the init form of a binding named QUOTE (#29)"
+    (ok (null (reported-names "(defun f1 (quote-char)
+  (let ((quote (string quote-char)))
+    quote))")))
+    (ok (null (reported-names "(defun f1 (quote-char)
+  (let* ((quote (string quote-char)))
+    quote))"))))
+
+  (testing "Valid: a variable read in the init form of a binding named FUNCTION"
+    (ok (null (reported-names "(defun f1 (p)
+  (let ((function (car p)))
+    function))"))))
+
+  (testing "Invalid: a binding nested in the init form of a binding named QUOTE"
+    (ok (equal '("unused")
+               (reported-names "(defun f1 (p)
+  (let ((quote (let ((unused 1)) p)))
+    quote))"))))
+
+  (testing "Invalid: the variable named QUOTE is unused"
+    (ok (equal '("quote")
+               (reported-names "(defun f1 (p)
+  (let ((quote (string p)))
+    p))")))))
+
+(deftest defmethod-parameters
+  (testing "Valid: required parameters of a method are ignorable"
+    (ok (null (reported-names "(defmethod g ((x integer) y) 1)")))
+    (ok (null (reported-names "(defmethod g :around ((x integer)) 1)"))))
+
+  (testing "Invalid: an unused &optional parameter of a method (#30)"
+    (ok (equal '("y")
+               (reported-names "(defmethod g ((x integer) &optional y)
+  x)"))))
+
+  (testing "Invalid: unused &key, &rest and &aux parameters, with qualifiers and a SETF name"
+    (ok (equal '("a" "k" "r")
+               (reported-names "(defmethod (setf g) :around (new (x integer) &key k &rest r &aux (a 1))
+  (list new x))"))))
+
+  (testing "Valid: an &optional parameter used in a later default or ignored"
+    (ok (null (reported-names "(defmethod g (x &optional y (z y)) (list x z))")))
+    (ok (null (reported-names "(defmethod g (x &optional y)
+  (declare (ignore y))
+  x)")))))
+
+(deftest multiple-value-bind-variables
+  (testing "Invalid: the second of two variables is unused (#31)"
+    (ok (equal '("b")
+               (reported-names "(defun f8 (p)
+  (multiple-value-bind (a b) (values p p)
+    a))"))))
+
+  (testing "Invalid: the first of two variables is unused"
+    (ok (equal '("a")
+               (reported-names "(defun f10 (p)
+  (multiple-value-bind (a b) (values p p)
+    b))"))))
+
+  (testing "Invalid: the middle of three variables is unused"
+    (ok (equal '("b")
+               (reported-names "(defun f9 (p)
+  (multiple-value-bind (a b c) (floor p)
+    (list a c)))"))))
+
+  (testing "Valid: both variables are used"
+    (ok (null (reported-names "(defun f (p)
+  (multiple-value-bind (a b) (floor p)
+    (list a b)))")))))

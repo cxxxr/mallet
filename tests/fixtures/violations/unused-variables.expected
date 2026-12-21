@@ -4,3 +4,5 @@
 4:14 unused-variables warning
 8:13 unused-variables warning
 13:10 unused-loop-variables info
+31:26 unused-variables warning
+35:41 unused-variables warning
