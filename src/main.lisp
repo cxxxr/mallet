@@ -9,6 +9,7 @@
    (#:formatter #:mallet/formatter)
    (#:fixer #:mallet/fixer)
    (#:init #:mallet/init)
+   (#:diff #:mallet/diff)
    (#:errors #:mallet/errors)
    (#:utils #:mallet/utils))
   (:export #:main
@@ -282,6 +283,13 @@ Returns (rule-name . options-plist)."
       (error 'errors:missing-option-value :option "--config"))
     (values path args)))
 
+(defun handle-diff-base-option (args)
+  "Handle --diff-base option. Returns (values ref remaining-args)."
+  (let ((value (first args)))
+    (when (or (null value) (and (plusp (length value)) (char= (char value 0) #\-)))
+      (error 'errors:missing-option-value :option "--diff-base"))
+    (values value (rest args))))
+
 (defun handle-preset-option (args)
   "Handle --preset option. Returns (values preset remaining-args)."
   (let ((preset-name (pop args)))
@@ -357,7 +365,7 @@ Returns (rule-name . options-plist)."
 
 (defun parse-args (args)
   "Parse command-line ARGS into options and files.
-Returns (values format config-path preset debug no-color fix-mode cli-rules fail-on init-mode force files list-rules-mode fail-on-option-seen).
+Returns (values format config-path preset debug no-color fix-mode cli-rules fail-on init-mode force files list-rules-mode fail-on-option-seen diff-base).
 Signals specific error conditions for invalid input."
   (let ((format :text)
         (config-path nil)
@@ -369,6 +377,7 @@ Signals specific error conditions for invalid input."
         (init-mode nil)
         (force nil)
         (list-rules-mode nil)
+        (diff-base nil)
         (preset-option nil)
         (preset-option-key nil)
         (fail-on-option-seen nil)
@@ -386,6 +395,9 @@ Signals specific error conditions for invalid input."
           ((string= arg "--config")
            (multiple-value-setq (config-path args)
              (handle-config-option args)))
+          ((string= arg "--diff-base")
+           (multiple-value-setq (diff-base args)
+             (handle-diff-base-option args)))
           ((string= arg "--preset")
            (multiple-value-setq (preset args)
              (handle-preset-option args))
@@ -461,7 +473,8 @@ Signals specific error conditions for invalid input."
                            :disable-rules (nreverse disable-rules))))
       (signal-fix-format-conflict-if-needed fix-option format)
       (values format config-path preset debug no-color fix-mode cli-rules fail-on
-              init-mode force (nreverse files) list-rules-mode fail-on-option-seen))))
+              init-mode force (nreverse files) list-rules-mode fail-on-option-seen
+              diff-base))))
 
 
 (defun print-help ()
@@ -484,6 +497,9 @@ Options:
 
   --fail-on <level>   Exit 1 if any violation meets or exceeds level (error, warning, info; default: warning)
   --strict            Alias for --preset strict
+
+  --diff-base <ref>   Report only violations on lines changed since the branch left <ref> (git),
+                      counting uncommitted changes and whole untracked files
 
   --fix               Auto-fix violations and write files
   --fix-dry-run       Show what would be fixed without writing files
@@ -522,6 +538,7 @@ Examples:
   mallet --config .mallet.lisp src/
   mallet --fix src/                   # Auto-fix violations
   mallet --fix-dry-run src/           # Preview fixes without changing files
+  mallet --diff-base origin/main src/ # Only violations on lines this branch changed
 
   # Fail on warnings and above (the default)
   mallet --fail-on warning src/
@@ -773,7 +790,8 @@ Returns (values has-errors-p has-warnings-p has-any-p write-error-p)."
     (t
      (uiop:quit 0))))
 
-(defun run-lint-mode (format config-path preset cli-rules fail-on fail-on-option-seen fix-mode file-args)
+(defun run-lint-mode (format config-path preset cli-rules fail-on fail-on-option-seen fix-mode file-args
+                      &optional diff-base)
   "Run normal linting or fix mode and exit."
   (when (null file-args)
     (print-help)
@@ -795,6 +813,8 @@ Returns (values has-errors-p has-warnings-p has-any-p write-error-p)."
          (runtime-io-error-p nil)
          (first-file-with-violations t)
          (all-violations '())
+         (changed-lines (when diff-base
+                          (diff:changed-lines files diff-base)))
          (effective-fail-on (if (eq preset :all)
                                 (apply-all-preset-defaults fail-on fail-on-option-seen)
                                 fail-on)))
@@ -804,6 +824,11 @@ Returns (values has-errors-p has-warnings-p has-any-p write-error-p)."
     (dolist (file files)
       (multiple-value-bind (violations ignored-p)
           (engine:lint-file file :config config)
+        (when changed-lines
+          (let ((ranges (funcall changed-lines file)))
+            (setf violations
+                  (remove-if-not (lambda (v) (diff:violation-changed-p v ranges))
+                                 violations))))
         (unless ignored-p
           (if fix-mode
               (setf all-violations (nconc all-violations violations))
@@ -849,7 +874,8 @@ Lints files specified in ARGS and exits with appropriate status code."
                 (uiop:quit 2))))
 
           (multiple-value-bind (format config-path preset debug no-color fix-mode cli-rules fail-on
-                               init-mode force file-args list-rules-mode fail-on-option-seen)
+                               init-mode force file-args list-rules-mode fail-on-option-seen
+                               diff-base)
               (parse-args args)
 
             ;; Enable debug mode if requested
@@ -869,7 +895,7 @@ Lints files specified in ARGS and exits with appropriate status code."
               (run-init-mode config-path cli-rules fix-mode file-args preset force))
 
             (run-lint-mode format config-path preset cli-rules fail-on
-                           fail-on-option-seen fix-mode file-args)))
+                           fail-on-option-seen fix-mode file-args diff-base)))
       ;; Catch explicit exit to ensure we don't suppress intentional quits
       (#+sbcl sb-sys:interactive-interrupt
         #-sbcl error ()
