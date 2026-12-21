@@ -306,3 +306,15 @@
     (ok (equal '("a") (read-heads "#+(and mallet sbcl) (a) #-(or mallet sbcl) (b)")))
     (ok (null (read-heads "#+(not mallet) (a)")))
     (ok (equal '("a") (read-heads "#-(not mallet) (a)")))))
+
+(deftest position-of-object-after-reader-conditional
+  (testing "An object read after #+/#- is mapped to where it starts, not to #+/#- (#33)"
+    (let* ((form (first (parser:parse-forms "(list #+sbcl \"a\"
+      #-ccl
+      b
+      #+#.(cl:if t '(and) '(or)) c)" #P"test.lisp")))
+           (expr (parser:form-expr form))
+           (map (parser:form-position-map form)))
+      (ok (equal '(1 . 13) (gethash (second expr) map)))
+      (ok (equal '(3 . 6) (gethash (third expr) map)))
+      (ok (equal '(4 . 33) (gethash (fourth expr) map))))))

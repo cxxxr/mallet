@@ -19,3 +19,8 @@
 40:27 asdf-component-strings warning
 40:15 asdf-component-strings warning
 39:11 asdf-secondary-system-name warning
+43:11 asdf-secondary-system-name warning
+45:15 asdf-reader-conditional info
+46:15 asdf-reader-conditional info
+48:15 asdf-reader-conditional info
+49:15 asdf-component-strings warning

@@ -42,6 +42,25 @@
                (violations (rules:check-form rule (first forms) file)))
           (ok (null violations)))))))
 
+(deftest asdf-component-strings-reader-conditionals
+  (testing "A string dependency after a feature expression is not a symbol (#33, #34)"
+    (let* ((rule (make-instance 'rules:asdf-component-strings-rule))
+           (file (uiop:parse-native-namestring "test.asd"))
+           (text "(defsystem \"x\"
+  :depends-on (\"alexandria\"
+               #+sbcl \"a-string-dep\"
+               #-os-windows
+               \"another-string-dep\"
+               #+#.(cl:if (asdf:find-system :async-process cl:nil) '(and) '(or)) \"lem-process\"
+               #+sbcl
+               sb-concurrency))")
+           (forms (parser:parse-forms text file))
+           (violations (rules:check-form rule (first forms) file)))
+      (ok (= 1 (length violations)))
+      (ok (search "\"sb-concurrency\"" (violation:violation-message (first violations))))
+      (ok (= 8 (violation:violation-line (first violations))))
+      (ok (= 15 (violation:violation-column (first violations)))))))
+
 (deftest asdf-component-strings-invalid
   (testing "Invalid ASDF system definitions with symbols"
     (let ((rule (make-instance 'rules:asdf-component-strings-rule))

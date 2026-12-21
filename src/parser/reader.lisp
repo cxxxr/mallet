@@ -304,7 +304,7 @@ is a unique string object, so we can store positions for all occurrences."
   "Build a position map from PARSE-RESULT.
 Returns a hash table mapping expressions to (line . column) positions."
   (let ((position-map (make-position-map)))
-    (labels ((process-result (result)
+    (labels ((process-result (result parent-expr)
                (when (and result (listp result))
                  (let ((expr (getf result :expr))
                        (source (getf result :source))
@@ -313,15 +313,21 @@ Returns a hash table mapping expressions to (line . column) positions."
                    ;; Since we use EQ test, each unique object (including duplicate variable names
                    ;; in different scopes) gets its own position entry. Still check if already
                    ;; present to avoid reprocessing the same object if seen multiple times.
-                   (when (and source (not (gethash expr position-map)))
+                   ;; A child whose expression is the parent's own object wins, though:
+                   ;; a reader conditional such as #+sbcl "dep" gives its result the
+                   ;; object read after the feature expression, with a source that
+                   ;; starts at #+, and the child holds where the object itself starts.
+                   (when (and source
+                              (or (not (gethash expr position-map))
+                                  (and parent-expr (eq expr parent-expr))))
                      (multiple-value-bind (line column)
                          (char-pos-to-line-column (car source) line-starts)
                        (setf (gethash expr position-map) (cons line column))))
                    ;; Process children
                    (when children
                      (dolist (child children)
-                       (process-result child)))))))
-      (process-result parse-result))
+                       (process-result child expr)))))))
+      (process-result parse-result nil))
     position-map))
 
 (defun find-position (expr position-map fallback-line fallback-column)
