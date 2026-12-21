@@ -140,6 +140,16 @@ If a config already exists, pass `--force` to overwrite the existing `.mallet.li
 mallet --init --force src/
 ```
 
+### Linting only the lines a change touched
+
+To hold new code to a rule without fixing the existing violations first, pass `--diff-base` with a git ref. Mallet then reports a violation only when its lines overlap the lines added since the branch left that ref (`git diff --merge-base <ref>`), including uncommitted changes. An untracked file counts as new in full, and a file the change did not touch reports nothing.
+
+```bash
+mallet --diff-base origin/main src/
+```
+
+A violation that spans lines, such as a multi-line form, is reported when any of its lines was added.
+
 ## Known limitations
 
 - Mallet limits Eclector reads to 128 levels of nesting, with the outermost read at level 1. A read beyond that limit reports `Expression too deeply nested` and stops parsing the file, so form-based linting now ends at that datum. The standard reader has no nesting limit when it reads after an unknown reader macro or inside a cl-interpol `#?"..."` string. In CLI probes of these two cases outside the 128-level limit, Mallet linted 5,000 nested levels after an unknown reader macro without error and linted 3,202 nested levels inside a cl-interpol string without error, while 3,203 levels inside the string exhausted the control stack and ended the run with a backtrace instead of a parse error.

@@ -82,6 +82,7 @@
    (:file "formatter")
    (:file "fixer")
    (:file "init")
+   (:file "diff")
 
    (:file "main")))
 
@@ -117,6 +118,7 @@
    (:file "config-ignore-test")
    (:file "project-rules-test")
    (:file "cli-parsing-test")
+   (:file "diff-test")
    (:file "fixer-test")
    (:file "fixer-robustness-test")
    (:file "fixer-dedup-test")

@@ -16,6 +16,9 @@
            #:file-already-exists
            #:file-already-exists-path
            #:no-files-specified
+           #:diff-base-failed
+           #:diff-base-failed-base
+           #:diff-base-failed-reason
            #:invalid-format
            #:invalid-preset
            #:config-not-found
@@ -118,6 +121,17 @@
              (format stream "No files specified~%~
                             Run 'mallet --help' for usage information.")))
   (:documentation "Signaled when no files are specified for linting."))
+
+(define-condition diff-base-failed (cli-error)
+  ((base :initarg :base
+         :reader diff-base-failed-base)
+   (reason :initarg :reason
+           :reader diff-base-failed-reason))
+  (:report (lambda (condition stream)
+             (format stream "Cannot read the changes against --diff-base ~A: ~A"
+                     (diff-base-failed-base condition)
+                     (diff-base-failed-reason condition))))
+  (:documentation "Signaled when git cannot report the lines changed since the --diff-base ref."))
 
 (define-condition invalid-format (invalid-option-value)
   ()
