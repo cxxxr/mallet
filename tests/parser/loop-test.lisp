@@ -31,7 +31,7 @@
 (deftest simple-variable-bindings
   (testing "FOR binding with simple variable"
     (let ((clauses (parse-loop-from-code "(loop for i from 0 to 10 collect i)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1))
         (ok (string-equal (loop-parser:loop-binding-pattern (first bindings)) "I"))
@@ -39,7 +39,7 @@
 
   (testing "WITH binding with initialization"
     (let ((clauses (parse-loop-from-code "(loop with x = 10 collect x)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1))
         (ok (string-equal (loop-parser:loop-binding-pattern (first bindings)) "X"))
@@ -47,7 +47,7 @@
 
   (testing "AS binding (synonym for FOR)"
     (let ((clauses (parse-loop-from-code "(loop as item in items collect item)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1))
         (ok (string-equal (loop-parser:loop-binding-pattern (first bindings)) "ITEM"))))))
@@ -55,7 +55,7 @@
 (deftest parallel-vs-sequential-bindings
   (testing "Sequential bindings (successive FOR)"
     (let ((clauses (parse-loop-from-code "(loop for x = 1 for y = x collect (list x y))")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 2))
         (ok (not (loop-parser:loop-binding-is-parallel (first bindings))))
@@ -63,7 +63,7 @@
 
   (testing "Parallel bindings (FOR AND)"
     (let ((clauses (parse-loop-from-code "(loop for x = 1 and y = 2 collect (list x y))")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 2))
         (ok (not (loop-parser:loop-binding-is-parallel (first bindings))))
@@ -71,7 +71,7 @@
 
   (testing "Mixed parallel and sequential"
     (let ((clauses (parse-loop-from-code "(loop for a = 1 and b = 2 for c = 3 collect (list a b c))")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 3))
         (ok (not (loop-parser:loop-binding-is-parallel (first bindings))))
@@ -81,7 +81,7 @@
 (deftest destructuring-patterns
   (testing "Proper list destructuring"
     (let ((clauses (parse-loop-from-code "(loop for (a b) in pairs collect (list a b))")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1))
         (let ((pattern (loop-parser:loop-binding-pattern (first bindings))))
@@ -92,7 +92,7 @@
 
   (testing "Dotted pair destructuring"
     (let ((clauses (parse-loop-from-code "(loop for (name . node) in bindings collect name)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1))
         (let ((pattern (loop-parser:loop-binding-pattern (first bindings))))
@@ -102,7 +102,7 @@
 
   (testing "Nested destructuring"
     (let ((clauses (parse-loop-from-code "(loop for ((a b) c) in nested collect a)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1))
         (let ((pattern (loop-parser:loop-binding-pattern (first bindings))))
@@ -114,7 +114,7 @@
 (deftest complex-iteration-clauses
   (testing "FROM/TO iteration"
     (let ((clauses (parse-loop-from-code "(loop for i from 0 to 10 collect i)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1))
         (let ((init-form (loop-parser:loop-binding-init-form (first bindings))))
@@ -127,7 +127,7 @@
 
   (testing "FROM/BELOW iteration"
     (let ((clauses (parse-loop-from-code "(loop for i from 0 below 10 collect i)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1))
         (let ((init-form (loop-parser:loop-binding-init-form (first bindings))))
@@ -137,7 +137,7 @@
 
   (testing "IN iteration"
     (let ((clauses (parse-loop-from-code "(loop for item in items collect item)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1))
         (let ((init-form (loop-parser:loop-binding-init-form (first bindings))))
@@ -147,7 +147,7 @@
 
   (testing "ON iteration"
     (let ((clauses (parse-loop-from-code "(loop for sublist on list collect sublist)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1))
         (let ((init-form (loop-parser:loop-binding-init-form (first bindings))))
@@ -157,7 +157,7 @@
 
   (testing "ACROSS iteration (arrays)"
     (let ((clauses (parse-loop-from-code "(loop for elem across array collect elem)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1))
         (let ((init-form (loop-parser:loop-binding-init-form (first bindings))))
@@ -168,31 +168,31 @@
 (deftest multi-form-clauses
   (testing "INITIALLY with single form"
     (let ((clauses (parse-loop-from-code "(loop initially (setf x 0) for i from 0 to 10 collect i)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1)))))
 
   (testing "INITIALLY with multiple forms"
     (let ((clauses (parse-loop-from-code "(loop initially (setf x 0) (print x) for i from 0 to 10 collect i)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1)))))
 
   (testing "FINALLY with multiple forms"
     (let ((clauses (parse-loop-from-code "(loop for i from 0 to 10 collect i finally (print \"done\") (return nil))")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1)))))
 
   (testing "DO with multiple forms"
     (let ((clauses (parse-loop-from-code "(loop for i from 0 to 10 do (print i) (incf counter))")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1)))))
 
   (testing "DOING with multiple forms"
     (let ((clauses (parse-loop-from-code "(loop for i from 0 to 10 doing (print i) (incf counter))")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1))))))
 
@@ -266,19 +266,19 @@
 (deftest edge-cases
   (testing "Empty LOOP (no bindings)"
     (let ((clauses (parse-loop-from-code "(loop collect 1)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 0)))))
 
   (testing "LOOP with only WITH (no FOR)"
     (let ((clauses (parse-loop-from-code "(loop with x = 10 collect x)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1)))))
 
   (testing "LOOP with NAMED"
     (let ((clauses (parse-loop-from-code "(loop named outer for i from 0 to 10 collect i)")))
-      (multiple-value-bind (bindings body)
+      (multiple-value-bind (bindings)
           (loop-parser:parse-loop-clauses clauses)
         (ok (= (length bindings) 1)))))
 

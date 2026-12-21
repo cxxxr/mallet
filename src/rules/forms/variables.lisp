@@ -1463,6 +1463,13 @@ IN-FUNCTION-POSITION is true if we're looking at the first element of a form (fu
                                                              *local-macros*)))
                                  (some (lambda (form) (search-expr form nil))
                                        (cddr expr)))))
+                          ;; LET/LET* - search the init forms and the body, not
+                          ;; the binding list: a binding (QUOTE init-form) of a
+                          ;; variable named QUOTE is not quoted data
+                          ((let-binding-form-p expr)
+                           (let ((*parsing-context* :known-body))
+                             (some (lambda (form) (search-expr form nil))
+                                   (let-family-subforms expr))))
                           ;; QUOTE - pure data, skip
                           ((or (eq (first expr) 'cl:quote)
                                (eq (first expr) 'quote)
@@ -1699,6 +1706,36 @@ Pushes violations to *violations* special variable."
             (scope:with-new-scope
                 (check-binding-form :defun-aux aux-params body line column position-map rule body))))))))
 
+(defun split-defmethod (rest-args)
+  "Split REST-ARGS of (DEFMETHOD name {qualifier}* lambda-list body...) into
+(values lambda-list body).  Qualifiers are non-NIL atoms, so the lambda list is
+the first list after the name (which may itself be a list, as in (SETF FOO)).
+Returns NIL when there is no lambda list."
+  (when (a:proper-list-p rest-args)
+    (let ((tail (member-if #'listp (rest rest-args))))
+      (when tail
+        (values (first tail) (rest tail) t)))))
+
+(defun check-defmethod-bindings (expr line column position-map rule)
+  "Check DEFMETHOD for unused parameter bindings.
+The required parameters of a method are ignorable (whether specialized or not),
+so only the parameters from the first lambda-list keyword on are checked."
+  (multiple-value-bind (lambda-list body found) (split-defmethod (rest expr))
+    (when (and found (a:proper-list-p lambda-list))
+      (let ((non-required (member-if #'utils:lambda-list-keyword-p lambda-list)))
+        (when non-required
+          (multiple-value-bind (non-aux-part aux-params)
+              (parse-lambda-list-for-aux non-required)
+            (let* ((optional-key-defaults (extract-optional-key-defaults non-aux-part))
+                   (var-names (extract-lambda-list-vars non-aux-part nil))
+                   (param-bindings (mapcar #'list var-names)))
+              (when param-bindings
+                (scope:with-new-scope
+                    (check-binding-form :defun-regular param-bindings body line column position-map rule nil nil optional-key-defaults))))
+            (when aux-params
+              (scope:with-new-scope
+                  (check-binding-form :defun-aux aux-params body line column position-map rule body)))))))))
+
 (defun check-lambda-bindings (expr line column position-map rule)
   "Check LAMBDA for unused parameter bindings."
   (let ((rest-args (rest expr)))
@@ -1878,9 +1915,13 @@ Each clause has the structure: (restart-name lambda-list &body body)"
     (when (utils:proper-list-of-min-length-p rest-args 3)
       (let* ((vars (first rest-args))
              (body (cddr rest-args))
-             (bindings (list vars)))
-        (scope:with-new-scope
-            (check-binding-form :let bindings body line column position-map rule))))))
+             ;; One binding per variable: passing VARS as a single binding
+             ;; made a two-variable list (a b) look like the LET binding
+             ;; (var init-form), so B was never checked
+             (bindings (mapcar #'list (extract-bindings vars :destructuring))))
+        (when bindings
+          (scope:with-new-scope
+              (check-binding-form :let bindings body line column position-map rule)))))))
 
 (defun check-dolist-bindings (expr line column position-map rule)
   "Check DOLIST for unused variable bindings."
@@ -2029,6 +2070,9 @@ Returns T if a binding form was checked, NIL otherwise."
     ((base:symbol-matches-p head "DEFMACRO")
      (check-defmacro-bindings expr line column position-map rule)
      t)
+    ((base:symbol-matches-p head "DEFMETHOD")
+     (check-defmethod-bindings expr line column position-map rule)
+     t)
     (t nil)))
 
 (defun should-skip-form-p (head)
@@ -2059,6 +2103,28 @@ Returns T if a binding form was checked, NIL otherwise."
      nil)
    rest-args))
 
+(defun let-binding-form-p (expr)
+  "Return T if EXPR is a LET or LET* form with a proper binding list."
+  (and (consp expr)
+       (or (base:symbol-matches-p (first expr) "LET")
+           (base:symbol-matches-p (first expr) "LET*"))
+       (consp (rest expr))
+       (a:proper-list-p (second expr))
+       (a:proper-list-p (cddr expr))))
+
+(defun let-family-subforms (expr)
+  "Return the subforms of EXPR to descend into as code.
+For a LET or LET* form these are the init forms of its bindings and its body,
+not the binding list itself: a binding of a variable named QUOTE or FUNCTION,
+(QUOTE init-form), would otherwise be taken for quoted data and its init form
+skipped.  For any other form, the arguments (REST EXPR)."
+  (if (let-binding-form-p expr)
+      (append (loop for binding in (second expr)
+                    when (and (consp binding) (consp (cdr binding)))
+                      collect (second binding))
+              (cddr expr))
+      (rest expr)))
+
 (defun check-expr (expr line column position-map rule)
   "Recursively check expression for unused variables."
   (when (consp expr)
@@ -2085,7 +2151,7 @@ Returns T if a binding form was checked, NIL otherwise."
         ;; Default: recursively check all nested forms
         (t
          (when (and (a:proper-list-p rest-args))
-           (dolist (subexpr rest-args)
+           (dolist (subexpr (let-family-subforms expr))
              (when (consp subexpr)
                ;; Look up the position of this subexpression before recursing
                (multiple-value-bind (subexpr-line subexpr-column)

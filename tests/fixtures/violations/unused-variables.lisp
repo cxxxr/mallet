@@ -25,3 +25,17 @@
 (defun compute (x y)
   (declare (ignore y))
   (+ x 1))
+
+;; Unused second value of MULTIPLE-VALUE-BIND
+(defun split (p)
+  (multiple-value-bind (q r) (floor p)
+    q))
+
+;; Unused &optional parameter of a method
+(defmethod render ((x integer) &optional stream)
+  x)
+
+;; Valid: init form of a binding named QUOTE reads the parameter
+(defun quoted (quote-char)
+  (let ((quote (string quote-char)))
+    quote))
