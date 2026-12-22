@@ -38,3 +38,12 @@
 ;; Bad: keywords in dependencies (also not idiomatic)
 (defsystem "keyword-deps"
   :depends-on (:alexandria :cl-ppcre))
+
+;; Strings after feature expressions are strings; only the symbol is bad
+(defsystem "conditional-deps"
+  :depends-on ("alexandria"
+               #+sbcl "a-string-dep"
+               #-os-windows
+               "another-string-dep"
+               #+sbcl
+               sb-concurrency))
