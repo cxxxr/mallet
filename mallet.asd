@@ -1,5 +1,5 @@
 (defsystem "mallet"
-  :version "0.9.6"
+  :version "0.9.7"
   :description "A sensible Common Lisp linter that catches mistakes, not style"
   :author "Eitaro Fukamachi <e.arrows@gmail.com>"
   :license "MIT"
